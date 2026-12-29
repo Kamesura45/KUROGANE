@@ -78,13 +78,61 @@
     <!-- Interface par-dessus le jeu (chrono, sort équipé, progression) -->
     <div id="hud">
       <div id="score">0.0 s</div>
+      <!-- 🏺 Le compte des jarres percutées, façon pièces de Mario Kart : sous
+           le chiffre principal, petit, toujours là. Le pourcentage dit ce que
+           ça COÛTE — un compteur seul ne se relierait à rien. -->
+      <div id="jarres" class="hidden">🏺 <b id="jarresN">0</b><small id="jarresPct"></small></div>
       <div id="gap" class="hidden"></div>
       <!-- Le sillage d'un rival : sans ce témoin, on accélère sans comprendre -->
       <div id="aspi" class="hidden">🌀 ASPIRATION</div>
-      <!-- Deux rouleaux en main : le 1er est celui qu'on lancera (file d'attente) -->
-      <div id="spells">
-        <div class="slot actif" id="slot0">—</div>
-        <div class="slot" id="slot1">—</div>
+      <!-- Le coin droit tient DEUX choses l'une sous l'autre : le bouton de
+           pause, puis les rouleaux en main. En rangée ils se disputaient le
+           coin ; en colonne, chacun garde sa place quelle que soit la largeur. -->
+      <div id="hudDroite">
+        <button id="btnPause" class="hudbtn hidden" aria-label="Pause">⏸</button>
+        <!-- Deux rouleaux en main : le 1er est celui qu'on lancera (file d'attente) -->
+        <div id="spells">
+          <div class="slot actif" id="slot0">—</div>
+          <div class="slot" id="slot1">—</div>
+        </div>
+      </div>
+    </div>
+
+    <!--
+      ⏸ Le voile de pause. Il COUVRE la piste : on ne doit pas pouvoir lire les
+      obstacles qui arrivent pendant qu'on réfléchit — ce serait un repos gratuit.
+      En ligne il ne fige rien (cf. main.ts) et le dit franchement.
+    -->
+    <!--
+      ————— 🎓 LA FICHE DU TUTORIEL —————
+
+      Elle s'affiche pendant que la course est GELÉE : on lit à l'arrêt, jamais
+      en courant. Un conseil qui défile en même temps que la piste ne se lit
+      pas — on le devine, on rate l'obstacle, et l'on croit avoir mal joué.
+
+      ⚠️ `pointer-events: none` par défaut (cf. `#tuto` dans la CSS) : les
+      étapes qui attendent un GESTE doivent laisser passer le swipe jusqu'au
+      jeu. Seules celles qui attendent un simple tap reprennent la main, via
+      la classe `.tape`.
+    -->
+    <div id="tuto" class="hidden">
+      <div class="tutobox">
+        <b id="tutoTitre"></b>
+        <p id="tutoTexte"></p>
+        <div class="tutogestes">
+          <span class="tutogeste" id="tutoDoigt"></span>
+          <span class="tutogeste clavier" id="tutoClavier"></span>
+        </div>
+        <small id="tutoEtape"></small>
+      </div>
+    </div>
+
+    <div id="pause" class="hidden">
+      <div class="pausebox">
+        <b id="pauseTitre">⏸ Pause</b>
+        <small id="pauseMot"></small>
+        <button id="btnReprendre" class="primary"><span class="ic">▶</span> REPRENDRE</button>
+        <button id="btnQuitterPartie" class="secondary"><span class="ic">✕</span> QUITTER</button>
       </div>
     </div>
     <!-- La progression, en colonne à gauche : le départ en bas, le torii en
@@ -102,6 +150,14 @@
     <!-- 🎯 La terre du kunai : éclaboussures sur les bords, le centre reste
          lisible. Elle COLLE tant qu'on n'a pas bu le thé. -->
     <div id="terre"></div>
+    <!-- ♾️ Le brasier du mode infini : il monte du bas et gagne les bords à
+         chaque obstacle encaissé. Un effet d'ÉCRAN, et non un décor 3D — la
+         caméra regarde devant, un mur de feu dans le dos ne se verrait pas. -->
+    <div id="brasier"></div>
+    <!-- ♾️ Le droit à l'erreur, en haut au milieu : combien de coups pris, et
+         combien il en reste. Six pastilles plutôt qu'un « 2/6 » — on lit un
+         nombre de points d'un coup d'œil, un chiffre demande de le comparer. -->
+    <div id="degats" class="hidden"><div id="degatsPuces"></div><small id="degatsMot"></small></div>
     <div id="toast"></div>
 
     <!-- Sprint final : la jauge de martèlement des derniers mètres -->
@@ -112,7 +168,41 @@
 
     <!-- Un seul écran est visible à la fois ; c'est menu.ts qui aiguille. -->
     <div id="overlay">
-      <section id="scr-title" class="screen">
+      <!--
+        ————— 👋 L'ACCUEIL : « PREMIÈRE FOIS ? » —————
+
+        Montré AU LANCEMENT, à la place du titre, tant qu'on n'y a pas répondu
+        sur cet appareil. Une fois répondu, on ne le revoit plus : un joueur qui
+        revient n'a pas à redire « non, je connais » avant chaque partie.
+
+        ⚠️ Pas l'enseigne peinte ici. Elle est gardée pour le PREMIER titre :
+        le nouveau venu la découvre en sortant du tuto, l'habitué en répondant
+        « non ». Chacun la voit une fois, et au moment où elle ouvre le jeu.
+      -->
+      <section id="scr-accueil" class="screen hidden">
+        <div class="jp">黒鉄</div>
+        <h1>KUROGANE</h1>
+        <p class="accueil-question">Première fois sur le Tournoi des Voies ?</p>
+        <p class="lead">
+          Le tutoriel te montre tout, un obstacle à la fois : la course
+          s'arrête, tu fais le geste, elle repart.
+        </p>
+        <div class="stack">
+          <button id="btnNouveauOui" class="primary"><span class="ic">🎓</span> OUI, JE DÉCOUVRE</button>
+          <button id="btnNouveauNon" class="secondary">NON, J'AI DÉJÀ COURU</button>
+        </div>
+        <!-- Pour qui répond « non » trop vite : la porte ne se referme pas. -->
+        <small class="accueil-note">Le tutoriel reste dans Jouer → TUTO</small>
+      </section>
+
+      <!--
+        ⚠️ `hidden` d'entrée, comme tous les autres écrans : c'est menu.ts qui
+        choisit le PREMIER — l'accueil ou le titre. Visible par défaut, le titre
+        s'affichait le temps que le script charge, puis cédait la place à la
+        question : le nouveau venu voyait passer le menu qu'on voulait
+        justement lui éviter.
+      -->
+      <section id="scr-title" class="screen hidden">
         <!-- ————— L'enseigne : shuriken, encre, pinceau —————
              Le titre n'est pas écrit, il est PEINT à l'ouverture. Tout est
              piloté par la classe `joue` posée par menu.ts : sans elle, rien ne
@@ -177,25 +267,37 @@
 
         <!-- Cinq portes, et une seule mène au jeu : le reste est du réglage.
              « JOUER » est donc seul en primaire, les autres en rang. -->
-        <!-- L'icône est dans son propre <span> : c'est elle seule qui s'anime au
-             survol, jamais le libellé. Un mot qui tourne est illisible. -->
+        <!-- L'icône est dans son propre <span class="ic"> : c'est elle seule
+             qui s'anime au survol, jamais le libellé. Un mot qui tourne est
+             illisible. La convention vaut pour TOUS les boutons du jeu — ⚡, ⛩️,
+             ↻, ➤ portent le même <span>, et le style les prend tous d'un coup.
+             La classe `anime` qui traînait ici n'existe plus : le survol n'est
+             plus réservé à cinq boutons, il est acquis à tous. -->
         <div class="stack">
-          <button id="btnJouer" class="anime"><span class="ic">▶️</span> JOUER</button>
+          <button id="btnJouer"><span class="ic">▶️</span> JOUER</button>
         </div>
         <div class="row">
-          <button id="btnScores" class="ghost grow anime"><span class="ic">🏆</span> Scores</button>
-          <button id="btnCompte" class="ghost grow anime"><span class="ic">👤</span> Compte</button>
+          <button id="btnScores" class="ghost grow"><span class="ic">🏆</span> Scores</button>
+          <button id="btnCompte" class="ghost grow"><span class="ic">👤</span> Compte</button>
         </div>
         <div class="row">
-          <button id="btnOptions" class="ghost grow anime"><span class="ic">⚙️</span> Paramètres</button>
-          <button id="btnHelp" class="ghost grow anime"><span class="ic">❓</span> Aide</button>
+          <button id="btnOptions" class="ghost grow"><span class="ic">⚙️</span> Paramètres</button>
+          <button id="btnHelp" class="ghost grow"><span class="ic">❓</span> Aide</button>
         </div>
 
-        <!-- La bourse : masquée tant qu'on n'a pas joint le serveur -->
-        <div class="row hidden" id="bourseRow">
+        <!--
+          🏪 La boutique : TOUJOURS là, même quand les comptes ne répondent pas.
+
+          ⚠️ Elle était masquée tant que le serveur n'avait pas rendu de profil.
+          La base des comptes tombée, elle avait disparu pour tout le monde — au
+          point qu'on la croyait retirée du jeu. Un bouton qui s'efface sans un
+          mot se lit comme une fonction supprimée ; un bouton qui dit « fermée »
+          se lit comme une fonction qui reviendra.
+        -->
+        <div class="row" id="bourseRow">
           <button id="btnBoutique" class="ghost grow">
             <span class="lines">
-              <small>La bourse</small>
+              <small>Boutique</small>
               <b id="bourse">—</b>
             </span>
             <span class="chev">🏪</span>
@@ -213,6 +315,32 @@
         <div class="etat-compte" id="etatCompte">
           <b id="compteTitre">Compte invité</b>
           <small id="compteDetail">Tes Mon sont gardés sur ce serveur.</small>
+        </div>
+
+        <!--
+          🌍 Les couleurs qu'on porte.
+          Volontairement AU-DESSUS de tout ce qui parle de connexion : ce choix
+          ne demande aucun compte, et le placer plus bas laisserait croire qu'il
+          faut d'abord s'inscrire.
+        -->
+        <div class="drapeau-choix">
+          <b>🌍 Les couleurs que tu portes</b>
+          <small>
+            Aucun compte nécessaire. Ton drapeau apparaît à côté de ton nom dans
+            les classements.
+          </small>
+          <div class="field">
+            <label for="selPays">Pays</label>
+            <select id="selPays"></select>
+          </div>
+          <!--
+            Région pour les pays qu'on détaille, capitale pour les autres :
+            l'étiquette suit, elle est posée par le JS (cf. majRegions).
+          -->
+          <div class="field hidden" id="champRegion">
+            <label for="selRegion" id="labRegion">Région</label>
+            <select id="selRegion"></select>
+          </div>
         </div>
 
         <!-- L'avertissement : il ne s'affiche QUE pour un compte anonyme -->
@@ -273,10 +401,35 @@
           <h2>Boutique</h2>
         </header>
 
-        <div class="bourse-grande">
-          <span id="bourseMon">—</span>
-          <span id="bourseHisui">—</span>
+        <!--
+  ⚠️ DEUX MONNAIES, PAS TROIS, ET LE MOT EST ÉCRIT SOUS CHACUNE.
+
+  Le joueur ne doit pas avoir à savoir que « le vert, c'est du jade » : la
+  couleur seule ne s'apprend pas, et une étiquette qui manque se lit comme un
+  décor. D'où le nom en toutes lettres sous chaque montant — c'est le seul
+  endroit du jeu où l'on écrit « Mon » et « Jade », parce que c'est le seul
+  endroit où l'on doit faire COMPRENDRE une monnaie à quelqu'un qui vient
+  d'arriver.
+
+  ⚠️ Il n'existe que DEUX monnaies : les Mon (gagnés en courant) et le jade
+  (acheté). Pas de troisième, pas d'« argent » à côté. Si un jour il y en a une
+  troisième, c'est une colonne de plus dans la table `profils` ET une migration —
+  pas une case dans cette page : un solde que la base ne garde pas ne serait
+  qu'un chiffre décoratif.
+-->
+<div class="bourse-grande">
+          <span id="bourseMon">
+            <b>—</b>
+            <small>Mon</small>
+          </span>
+          <span id="bourseHisui">
+            <b>—</b>
+            <small>Jade</small>
+          </span>
         </div>
+
+        <!-- Ce que le joueur POSSÈDE déjà — le premier chiffre qu'on cherche ici. -->
+        <p class="lead" id="boutiquePossede" hidden></p>
 
         <p class="lead">
           Des couleurs de maître pour ton guerrier perso. <b>Uniquement de
@@ -285,7 +438,34 @@
         </p>
 
         <div id="boutiqueListe" class="boutique"></div>
-        <p id="boutiqueVide" class="lead hidden">Boutique indisponible hors ligne.</p>
+        <!--
+          ⚠️ DEUX MESSAGES, ET ILS NE DISENT PAS LA MÊME CHOSE.
+
+          Le catalogue est-il VIDE, ou la boutique est-elle INDISPONIBLE ? La
+          boutique renvoyait `[]` dans les deux cas, donc ces deux lignes
+          s'affichaient pour la même panne : hors-ligne, serveur éteint, base
+          des comptes morte. Le joueur lisait « fermée », concluait qu'il n'y
+          avait rien à acheter, et ne revenait pas — alors que tout le
+          catalogue existait.
+
+          Le classement fait depuis le début la distinction que la boutique ne
+          faisait pas. Un joueur qui lit « fermée » pour un rayon vide et
+          « indisponible » pour une panne ne sait plus à quoi se fier : il faut
+          le même vocabulaire partout, ou aucun.
+
+          ⚠️ Pas « hors ligne » dans le message d'indisponibilité : on peut très
+          bien courir en ligne pendant que les comptes, eux, sont en panne. Le
+          joueur lirait « hors ligne » en sortant d'une partie en ligne, et ne
+          croirait plus rien d'autre.
+        -->
+        <p id="boutiqueIndispo" class="lead hidden">
+          📡 Boutique indisponible — pas de compte, ou serveur injoignable. Tes
+          articles et tes scores restent où ils sont : rien n'a été perdu.
+        </p>
+        <p id="boutiqueVide" class="lead hidden">
+          Aucun article à vendre pour l'instant. Reviens après une course en
+          ligne : la boutique se remplit à chaque victoire.
+        </p>
 
         <button class="primary" data-back>OK</button>
       </section>
@@ -359,10 +539,19 @@
           <label>Qualité graphique</label>
           <div class="seg" id="optQuality">
             <button data-q="auto">Auto</button>
-            <button data-q="haut">Belle</button>
-            <button data-q="bas">Fluide</button>
+            <button data-q="ultra">Ultra</button>
+            <button data-q="maxi">Maxi</button>
+            <button data-q="moyen">Moyen</button>
+            <button data-q="faible">Faible</button>
+            <button data-q="fluide">Fluide</button>
           </div>
-          <small>« Fluide » dessine moins de pixels : à essayer si ça saccade.</small>
+          <!-- ⚠️ LE TEXTE EST ÉCRIT ICI ET NULLE PART AILLEURS.
+               Les cinq crans ne se contentent pas de dessiner moins de pixels :
+               chacun écarte aussi les massifs de décor, ce qui baisse le nombre
+               d'appels de dessin — le vrai coût de la forêt. C'est pour ça que
+               le texte est un <span> rempli par NIVEAUX : le décrire en dur
+               ici l'aurait fait mentir au premier réglage modifié. -->
+          <small id="optQualityAide"></small>
         </div>
 
         <div class="field">
@@ -411,13 +600,171 @@
             <tr><td>Changer de ligne</td><td>Swipe ⬅️ ➡️</td><td>← → · Q D</td></tr>
             <tr><td>Sauter</td><td>Swipe ⬆️</td><td>↑ · Z</td></tr>
             <tr><td>Glisser</td><td>Swipe ⬇️</td><td>↓ · S</td></tr>
+            <!-- 🪂 Le même geste, mais en l'air : ce n'est plus le même
+                 mouvement, donc il a sa propre ligne. -->
+            <tr><td>🪂 Plonger en glissade</td><td>En l'air, swipe ⬇️</td><td>En l'air, ↓ · S</td></tr>
             <tr><td>⚔️ Frapper</td><td>Swipe vers la cible</td><td>Flèche vers la cible</td></tr>
             <tr><td>🧱 S'accrocher au mur</td><td>En l'air, swipe vers le mur</td><td>En l'air, ← ou →</td></tr>
             <tr><td>Lancer le sort</td><td>Double-tap</td><td>E</td></tr>
             <tr><td>🔥 Sprint final</td><td>Martèle l'écran</td><td>Espace · clic</td></tr>
             <tr><td>🚀 Départ canon</td><td>Martèle pendant le 3-2-1</td><td>Espace · clic</td></tr>
+            <tr><td>⏸ Pause &amp; quitter</td><td>Bouton ⏸ en haut à droite</td><td><b>T</b></td></tr>
           </tbody>
         </table>
+        <!-- ⚖️ La règle se SENT en jeu : les touches cessent de répondre dans
+             la dernière ligne droite. Sans un mot ici, on croit à un bug. -->
+        <p class="lead">
+          🔥 <b>Pendant le sprint final, on ne se déplace plus</b> : ni ligne,
+          ni saut, ni glissade, ni sort — seul le martèlement compte, au
+          clavier comme au pouce. La piste est vide sur ces mètres-là, tu
+          n'as rien à esquiver. Même chose pendant le <b>départ canon</b>.
+        </p>
+        <p class="lead">
+          🪂 <b>Glisser en plein saut te fait plonger</b>, et tu repars en
+          glissade pendant <b>5 secondes</b> — tout ce qui passe au-dessus de
+          toi ne te touche pas. Mais couché, tu ne sautes plus : ce qui se
+          franchit par-dessus devient un mur. <b>Saute</b> pour te relever
+          avant la fin.
+        </p>
+        <p class="lead">
+          ⏸ <b>La pause arrête la course</b> — chrono compris — et propose de
+          reprendre ou de quitter. <b>Sauf en ligne</b> : là, les autres
+          continuent de courir, alors rien ne se fige. Le bouton n'y sert qu'à
+          partir, et il le dit.
+        </p>
+
+        <!--
+          ————— 🎮 UN ONGLET PAR MODE —————
+
+          Seul le mode sans fin avait sa section, et les paragraphes généraux qui
+          la suivaient semblaient lui appartenir. Un onglet par mode remet chaque
+          règle sous celui qui la porte, et laisse hors du bloc ce qui vaut
+          partout — les touches, le combat, les parchemins.
+
+          ⚠️ Les mêmes noms qu'au menu Jouer et qu'au classement. On choisit son
+          mode ici, on le lance là-bas, on lit son score ailleurs : trois
+          vocabulaires pour la même chose obligeraient à traduire soi-même.
+        -->
+        <!-- ⚠️ Pas de nombre dans le titre. « Les trois façons de courir »
+             devenait faux le jour où l'on a ajouté le quatrième onglet — et un
+             titre qui se dément lui-même décrédibilise ce qu'il annonce. -->
+        <h3 id="aideModesTitre">🎮 Les modes de jeu</h3>
+        <!-- ⚠️ Quatre, donc DEUX colonnes et non trois : à trois par rangée sur
+             un téléphone étroit, « Course Infinity » se casse en trois lignes et
+             la quatrième tuile se retrouve seule en dessous. -->
+        <div class="seg quatre" id="aideModes">
+          <button data-m="vse" class="on">⚔️ Course VS.E</button>
+          <button data-m="infini">♾️ Course Infinity</button>
+          <button data-m="solo">🏋️ Entraînement</button>
+          <button data-m="dev">🚧 En cours de Dev…</button>
+        </div>
+
+        <div class="aidemode" data-m="vse">
+          <p class="lead">
+            <b>Contre de vrais joueurs</b>, jusqu'à <b>10</b> sur la même piste.
+            1 920 m jusqu'au torii, et c'est <b>l'ordre d'arrivée</b> qui compte.
+          </p>
+          <p class="lead">
+            Trois portes, toutes derrière « Course VS.E » : ⚡ la <b>partie
+            rapide</b> qui te met dans le premier salon libre, 🏮 <b>créer un
+            salon</b> pour jouer entre vous — il te donne un code à partager — et
+            le <b>code</b> ou la liste pour rejoindre celui d'un ami.
+          </p>
+          <p class="lead">
+            🟢 Les <b>pots verts</b> n'existent qu'ici : ils versent la monnaie de
+            la boutique, à l'arrivée. Et seules ces courses entrent au
+            <b>classement mondial</b> — ce sont les seules que le serveur
+            chronomètre lui-même.
+          </p>
+          <p class="lead">
+            📜 <b>Les dix parchemins</b> y tombent, sabotages compris : c'est le
+            seul mode où l'on a quelqu'un à gêner. Détail de chacun plus bas.
+          </p>
+          <p class="lead">
+            ⏸ <b>La pause ne fige rien en ligne</b> : les autres continuent de
+            courir. Le bouton ne sert alors qu'à partir, et il le dit.
+          </p>
+        </div>
+
+        <div class="aidemode hidden" data-m="infini">
+          <p class="lead">
+            Pas de ligne d'arrivée, pas de rivaux : on court jusqu'à ce que les
+            <b>flammes</b> vous rattrapent, et l'on marque en <b>mètres</b>.
+          </p>
+          <p class="lead">
+            <b>Cinq obstacles encaissés et c'est fini.</b> Les cinq pastilles en
+            haut de l'écran comptent ce qu'il te reste. Deux façons de croiser un
+            obstacle sans rien payer : l'🛡️ <b>armure</b> qui encaisse, et une
+            🧗 <b>escalade</b> — tu l'as franchi, pas subi.
+          </p>
+          <p class="lead">
+            🏺 <b>Les jarres alourdissent</b>, et ça reste : chacune retire un cran
+            de vitesse, définitivement. Le compteur en bas à droite dit combien tu
+            en as pris et ce que ça coûte. Le 🍵 <b>thé</b> lave tout d'un coup.
+          </p>
+          <p class="lead">
+            📜 <b>Cinq parchemins seulement</b> y tombent : 🛡️ Armure de Fer,
+            🕊️ Saut de la Grue, 🍵 Thé Purificateur, 🎯 Kunai Explosif et
+            🌀 Vent du Nord. Les cinq autres visent un <b>adversaire</b>, ou s'en
+            défendent — et ici il n'y en a pas. Ils sont marqués « pas en
+            Infinity » dans la liste plus bas.
+          </p>
+          <p class="lead">
+            🎯 Le <b>kunai</b> y fait sauter le prochain <b>mur</b> droit devant toi
+            — celui-là seulement, et pas les barrières qui se sautent. 🗺️ Les décors
+            se suivent au hasard, et tous les 1 920 m la carte recommence : c'est là
+            que les 🟢 <b>pots verts</b> ramassés sont versés. Boucler la carte ne
+            rend aucune vie.
+          </p>
+        </div>
+
+        <div class="aidemode hidden" data-m="solo">
+          <p class="lead">
+            <b>Seul, contre 1 à 4 rivaux</b> tenus par la machine. La même piste de
+            1 920 m, le même torii — mais rien à perdre.
+          </p>
+          <p class="lead">
+            C'est l'endroit pour <b>apprendre</b> : choisis le nombre de rivaux,
+            recommence autant que tu veux, et tente les gestes que tu n'oses pas en
+            ligne. Ton <b>meilleur temps</b> est gardé sur cet appareil.
+          </p>
+          <p class="lead">
+            📜 <b>Les dix parchemins</b> y tombent, comme en ligne : les rivaux de
+            la machine se sabotent et se font saboter. C'est l'endroit pour
+            apprendre à quoi sert chacun sans y perdre une vraie course.
+          </p>
+          <p class="lead">
+            ⚠️ Rien n'y rapporte : ni 🟢 pot vert, ni monnaie, ni place au
+            <b>classement mondial</b>. Une course qu'on relance à volonté ne peut
+            pas remplir un classement — sinon le premier serait celui qui a le plus
+            de temps libre, pas le plus adroit.
+          </p>
+          <p class="lead">
+            ⏸ Ici la pause <b>arrête vraiment tout</b>, chrono compris.
+          </p>
+        </div>
+
+        <!-- 🚧 Annoncé plutôt que caché, comme au menu Jouer et au classement.
+             Un onglet vide serait une déception ; un onglet qui dit franchement
+             où en est le mode est une attente. -->
+        <div class="aidemode hidden" data-m="dev">
+          <p class="lead">
+            🚧 <b>Un troisième mode est en chantier.</b> Sa place est déjà là — au
+            menu, au classement et ici — parce qu'un joueur qui voit qu'il en
+            vient un autre attend, tandis que celui à qui l'on n'a rien dit croit
+            avoir fait le tour.
+          </p>
+          <p class="lead">
+            Il n'y a rien à expliquer pour l'instant : ses règles s'écriront ici
+            le jour où il se jouera.
+          </p>
+        </div>
+        <!--
+          ⚠️ Il FAUT une rupture ici. Sans titre, ces paragraphes enchaînent sur
+          le panneau du mode affiché et l'on croit qu'ils lui appartiennent —
+          c'est exactement le défaut qu'on vient de corriger, un cran plus bas.
+        -->
+        <h3>🥷 Ce qui vaut dans tous les modes</h3>
         <p class="lead">
           ⚔️ Le même geste sert à bouger et à frapper : s'il y a une <b>jarre</b>
           ou un <b>rival</b> dans cette direction, tu attaques ; sinon tu te
@@ -452,6 +799,11 @@
           On en porte <b>deux</b> au maximum, et le <b>plus ancien part
           d'abord</b>.
         </p>
+        <p class="lead">
+          ♾️ Cinq portent la mention <b>« pas en Infinity »</b> : ils visent un
+          adversaire ou s'en défendent, et la course sans fin n'en a aucun. Là-bas,
+          seuls les cinq qui agissent <b>sur toi</b> peuvent tomber.
+        </p>
         <!-- La liste est construite en JS depuis parchemin.ts : les chiffres
              affichés sont ceux du calibrage, jamais une copie qui vieillit. -->
         <div id="helpSorts" class="sorts"></div>
@@ -466,18 +818,38 @@
           <button class="back" data-back aria-label="Retour">‹</button>
           <h2>Meilleurs temps</h2>
         </header>
+        <!--
+          ⚠️ DEUX CATÉGORIES AVANT TOUT LE RESTE.
+          Une course VS.E se mesure en SECONDES et le plus petit gagne ; la
+          course sans fin se mesure en MÈTRES et c'est le plus grand. Les deux
+          dans un même tableau ne se compareraient pas — il faudrait trier dans
+          deux sens à la fois. On sépare donc en haut, une bonne fois.
+        -->
+        <div class="seg seg-cat" id="scoresCategories">
+          <button data-c="course">⚔️ Course VS.E</button>
+          <button data-c="infini">♾️ Course Infinity</button>
+          <!-- 🚧 La place du prochain mode. Annoncée plutôt que cachée : un
+               joueur qui voit qu'il en vient un autre attend ; celui à qui l'on
+               n'a rien dit croit avoir fait le tour. -->
+          <button data-c="dev">🚧 En cours de dev.</button>
+        </div>
         <!-- Trois lectures du même sujet : les meilleurs de tous, les tiens sur
              cet appareil, et ce que tu viens de courir. -->
         <div class="seg" id="scoresOnglets">
           <button data-t="mondial">🌍 Mondial</button>
-          <button data-t="local">📱 Local</button>
+          <button data-t="local">🗺️ Géo</button>
           <button data-t="recentes">🕓 Récentes</button>
         </div>
         <!--
           🔎 La recherche remplace « Effacer ».
           Un classement mondial sans recherche ne sert qu'à ceux du haut : au-delà
           de la première page, on ne peut plus se trouver soi-même ni suivre un
-          camarade. Elle filtre l'onglet affiché, quel qu'il soit.
+          camarade.
+
+          ⚠️ MAIS PAS SOUS « RÉCENTES » : cet onglet ne contient que tes propres
+          courses, et l'on n'y cherche donc que soi. menu.ts masque la rangée
+          là-bas — et vide le champ au passage, pour qu'un filtre invisible ne
+          reste pas actif sur une liste devenue incomplète.
         -->
         <div class="row">
           <input
@@ -488,6 +860,18 @@
             autocomplete="off"
             spellcheck="false"
           />
+        </div>
+        <!--
+          🗺️ Le filtre géographique — ET IL N'APPARAÎT QUE SOUS « GÉO ».
+
+          C'est tout le sens de cet onglet : « Mondial » montre les meilleurs de
+          partout, « Géo » les meilleurs d'un endroit qu'on choisit. Laisser les
+          menus sous les autres onglets ferait trois fois la même chose et l'on
+          ne saurait plus à quoi sert lequel.
+        -->
+        <div class="row hidden" id="scoresFiltre">
+          <select id="scoresPays" class="grow"></select>
+          <select id="scoresRegion" class="grow"></select>
         </div>
         <p class="lead" id="scoresLead"></p>
         <div id="scoresBody" class="scores"></div>
@@ -505,7 +889,7 @@
         <div id="botpicklabel">Combien de rivaux ?</div>
         <div id="botrow"></div>
         <div id="botnames"></div>
-        <button id="btnGo" class="primary">⛩️ EN PISTE</button>
+        <button id="btnGo" class="primary"><span class="ic">⛩️</span> EN PISTE</button>
       </section>
 
       <!-- ▶️ JOUER : les quatre façons d'entrer en piste, plus le vestiaire.
@@ -515,22 +899,67 @@
         <header class="head">
           <button class="back" data-back aria-label="Retour">‹</button>
           <h2>Jouer</h2>
+          <!--
+            ❓ L'aide DES MODES, à portée du choix qu'on est en train de faire.
+
+            Celle du titre explique tout le jeu ; celle-ci ouvre le même écran
+            mais AU BLOC DES MODES. On est venu choisir entre trois tuiles, la
+            question du moment est « laquelle », pas « comment on saute ».
+          -->
+          <button id="btnAideModes" class="ghost aidebtn" aria-label="Aide sur les modes"><span class="ic">❓</span></button>
+          <!-- 🎓 Le tutoriel : deux temps, la neige pour apprendre et le pont
+               pour courir. Il quitte les menus tout de suite — ce qu'il a à
+               dire, il le dit sur la piste, l'obstacle devant les yeux.
+
+               ⚠️ Un MOT et non un émoji : 🎓 ne se lit « tutoriel » que pour
+               qui connaît déjà le jeu, et ce bouton parle justement à celui
+               qui ne le connaît pas. Il bouge au repos pour qu'on le remarque
+               avant d'en avoir besoin (cf. `.tutobtn` dans style.css). -->
+          <button id="btnTuto" class="ghost aidebtn tutobtn" aria-label="Tutoriel">TUTO</button>
         </header>
-        <div class="stack">
-          <button id="btnQuickJouer">⚡ PARTIE RAPIDE</button>
-          <button id="btnSolo" class="secondary">🏋️ ENTRAÎNEMENT</button>
-          <button id="btnCreateJouer" class="secondary">🏮 CRÉER UN SALON</button>
-          <button id="btnRejoindre" class="ghost">🔑 REJOINDRE UN SALON</button>
-        </div>
-        <div class="row">
-          <button id="btnRoster" class="ghost grow">
-            <span class="jp-mini" id="pickJp">弥助</span>
-            <span class="lines">
-              <small>Ton guerrier</small>
-              <b id="pickName">Yasuke</b>
-            </span>
-            <span class="chev">🥷</span>
+        <!--
+          ————— 🎴 LES MODES EN TUILES : TROIS EN HAUT, DEUX EN BAS —————
+
+          Une colonne de cinq boutons empilés donnait cinq lignes de texte à
+          lire de haut en bas. En tuiles, les trois MODES se voient d'un coup
+          et se comparent — c'est un choix, pas une liste de commandes.
+
+          ⚠️ Les trois du haut portent les MÊMES noms que les catégories du
+          classement (Course VS.E · Course Infinity · En cours de dev.). Ce
+          n'est pas une coïncidence : on choisit son mode ici et l'on va lire
+          son score là-bas. Deux vocabulaires pour la même chose obligeraient
+          le joueur à faire la traduction lui-même.
+
+          ⚠️ Et « Course VS.E » ne lance pas une partie : elle OUVRE l'écran
+          « Jouer en ligne », qui porte déjà partie rapide, création, code de
+          salon et liste des salons ouverts. Les trois boutons qui vivaient
+          ici en doublon y sont donc rentrés — ils n'ont pas disparu, ils ont
+          rejoint le seul écran qui les rassemble tous.
+        -->
+        <div class="modes">
+          <!-- ⚠️ Le seul des trois dessins qui ne porte pas son nom : c'est une
+               scène, pas une pancarte. On l'écrit donc par-dessus, au pinceau. -->
+          <button id="btnVSE" class="mode dessine" aria-label="Course VS.E, contre de vrais joueurs">
+            <b class="pinceau nom">Course VS.E</b>
           </button>
+          <!-- ♾️ En vert, comme demandé : sur une tuile qu'on vise du pouce
+               sans relire, la couleur dit lequel des modes on va lancer. -->
+          <!-- Le dessin porte déjà son nom et son ruban NEW : rien à écrire
+               par-dessus. Le libellé vit dans `aria-label`. -->
+          <button id="btnInfini" class="mode dessine" aria-label="Course Infinity, jusqu'aux flammes"></button>
+          <!-- 🚧 Annoncé plutôt que caché, exactement comme au classement : un
+               joueur qui voit qu'il en vient un autre attend ; celui à qui
+               l'on n'a rien dit croit avoir fait le tour. -->
+          <button id="btnDev" class="mode dessine" disabled aria-label="Le troisième mode, en cours de développement"></button>
+          <!-- 🥷 Le vestiaire est ICI, et en grand : on change de guerrier en
+               pensant à la course qui vient, jamais en passant. -->
+          <!-- ⚠️ L'avis de recherche a une place VIDE à gauche : c'est là que va
+               le nom du guerrier choisi. Le dessin a été fait pour ça. -->
+          <button id="btnRoster" class="large dessine" aria-label="Changer de guerrier">
+            <span class="jp-mini" id="pickJp">弥助</span>
+            <b class="pinceau nom" id="pickName">Yasuke</b>
+          </button>
+          <button id="btnSolo" class="mode large dessine" aria-label="Entraînement, seul contre des rivaux"></button>
         </div>
       </section>
 
@@ -540,15 +969,37 @@
           <button class="back" data-back aria-label="Retour">‹</button>
           <h2>Jouer en ligne</h2>
         </header>
+        <!--
+          ⚡ LA PARTIE RAPIDE EN PREMIER, ET EN ROUGE.
+
+          C'est le geste par défaut : on arrive ici pour COURIR, et la partie
+          rapide est la seule des deux qui parte tout de suite. Créer un salon
+          demande ensuite d'attendre quelqu'un, et n'a de sens que si l'on
+          joue avec des gens qu'on connaît.
+
+          Le vermillon dit « c'est par là » ; le contour dit « et sinon, il y
+          a ça ». Les deux inversés faisaient du cas particulier la porte
+          principale, et l'on créait un salon vide en croyant lancer une
+          partie.
+        -->
         <div class="stack">
-          <button id="btnCreate" class="primary">🏮 CRÉER UN SALON</button>
-          <button id="btnQuick" class="secondary">⚡ PARTIE RAPIDE</button>
+          <button id="btnQuick" class="primary"><span class="ic">⚡</span> PARTIE RAPIDE</button>
+          <button id="btnCreate" class="secondary"><span class="ic">🏮</span> CRÉER UN SALON</button>
         </div>
+        <!--
+          🔑 LA PLAQUE « CODE » : le champ rose porte la saisie, le sceau jaune
+          sert de bouton.
+
+          ⚠️ Le libellé au-dessus est MUET pour l'œil, pas pour le lecteur
+          d'écran : le sceau dit déjà « Code », et deux fois le même mot à dix
+          pixels d'écart fait bégayer l'écran.
+        -->
         <div class="field">
-          <label for="joinCode">Rejoindre par code</label>
-          <div class="row">
+          <label for="joinCode" class="muet">Rejoindre par code</label>
+          <div class="row plaquecode">
             <input
               id="joinCode"
+              class="pinceau"
               type="text"
               maxlength="6"
               placeholder="CODE"
@@ -556,15 +1007,15 @@
               autocapitalize="characters"
               spellcheck="false"
             />
-            <button id="btnJoinCode" class="ghost">OK</button>
+            <button id="btnJoinCode" class="sceau" aria-label="Rejoindre le salon de ce code">OK</button>
           </div>
         </div>
         <div class="field">
           <div class="row spread">
             <label>Salons ouverts</label>
-            <button id="btnRefresh" class="ghost" aria-label="Rafraîchir">↻</button>
+            <button id="btnRefresh" class="ghost" aria-label="Rafraîchir"><span class="ic">↻</span></button>
           </div>
-          <div id="salonList" class="salonlist"></div>
+          <div id="salonList" class="salonlist bois"></div>
         </div>
       </section>
 
@@ -576,8 +1027,8 @@
           <!-- Le vestiaire et l'aide depuis le salon : on y revient en
                refermant, on ne quitte pas la partie pour changer de guerrier
                ou lire une fiche. -->
-          <button id="btnLobbyRoster" class="ghost aidebtn" aria-label="Changer de guerrier">🥷</button>
-          <button id="btnLobbyHelp" class="ghost aidebtn" aria-label="Voir les sorts">📜</button>
+          <button id="btnLobbyRoster" class="ghost aidebtn" aria-label="Changer de guerrier"><span class="ic">🥷</span></button>
+          <button id="btnLobbyHelp" class="ghost aidebtn" aria-label="Voir les sorts"><span class="ic">📜</span></button>
         </header>
         <div id="lobbyHint" class="lobbyhint"></div>
         <div id="lobbyList" class="lobbylist"></div>
@@ -591,12 +1042,12 @@
               placeholder="Message…"
               autocomplete="off"
             />
-            <button id="btnChatSend" class="ghost" aria-label="Envoyer">➤</button>
+            <button id="btnChatSend" class="ghost" aria-label="Envoyer"><span class="ic">➤</span></button>
           </div>
         </div>
         <div class="row">
           <button id="btnReady" class="primary grow">JE SUIS PRÊT</button>
-          <button id="btnStart" class="primary grow hidden">⛩️ LANCER</button>
+          <button id="btnStart" class="primary grow hidden"><span class="ic">⛩️</span> LANCER</button>
         </div>
       </section>
 
@@ -621,9 +1072,23 @@
           <div class="marche m3"><div class="pod-nom"></div><div class="pod-temps"></div><div class="pod-bloc">3</div></div>
         </div>
 
+        <!--
+          🎓 LA FIN DU TUTORIEL : une animation, pas un podium.
+
+          On ne vient pas d'affronter qui que ce soit — les deux rivaux du pont
+          sont là pour donner le rythme, pas pour être battus. Trois marches
+          diraient le contraire, et perdre son propre tutoriel serait un drôle
+          de premier souvenir.
+        -->
+        <div id="finAnim" class="hidden">
+          <span class="finkanji">修</span>
+          <span class="finmot">TUTORIEL TERMINÉ</span>
+          <span class="finsceau">鉄</span>
+        </div>
+
         <div id="resultsBody"></div>
         <div class="row fin-row">
-          <button id="btnReplay" class="primary hidden">🔄 REJOUER</button>
+          <button id="btnReplay" class="primary hidden"><span class="ic">🔄</span> REJOUER</button>
           <button id="btnLobby" class="lobby hidden">RETOUR AU LOBBY</button>
           <button id="btnQuitResults" class="secondary">QUITTER</button>
         </div>

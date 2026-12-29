@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Kind } from './track'
 
 /**
- * ————— Les quatre biomes du Tournoi des Voies —————
+ * ————— Les biomes actifs du Tournoi des Voies —————
  *
  * La fiche de jeu décrit la course comme « une traversée des forêts de bambous,
  * villages en flammes, ponts au clair de lune et flancs enneigés du Fuji ».
@@ -65,7 +65,18 @@ export interface Biome {
    * Un élément de bordure (massif, masure, rocher…). Appelé avec le tirage à
    * graine : deux joueurs voient EXACTEMENT le même décor, comme le reste.
    */
-  fabriqueDecor: (rng: () => number) => THREE.Group
+  /**
+   * Le massif de bordure. `cote` vaut -1 à gauche, +1 à droite.
+   *
+   * ⚠️ Le côté n'est pas là pour faire joli : il permet aux deux bords de ne
+   * PAS se ressembler. Un décor identique de part et d'autre se lit comme un
+   * couloir tapissé ; deux bords qui racontent des choses différentes donnent
+   * une direction au paysage.
+   *
+   * La plupart des biomes l'ignorent, et c'est très bien — ils sont symétriques
+   * par nature. Seul le pont s'en sert (cf. ses maisons).
+   */
+  fabriqueDecor: (rng: () => number, cote: number) => THREE.Group
   /** Un élément tous les combien de mètres, de chaque côté. */
   ecartDecor: number
 
@@ -216,7 +227,7 @@ const TUILE = 256
  *
  * ⚠️ Les textures sont créées à la DEMANDE et gardées : en fabriquer une par
  * course ferait fuir la mémoire vidéo, et les fabriquer toutes au chargement
- * ferait payer les quatre biomes à qui n'en verra qu'un.
+ * ferait payer tous les biomes actifs à qui n'en verra qu'un.
  */
 function faitTexture(dessin: (t: Peintre) => void): THREE.Texture | null {
   /*
@@ -861,7 +872,158 @@ function plateformeSimple(
  * Le tout soudé en 2 maillages (le solide, et le feuillage). Sans la fusion, un
  * massif pareil coûterait ~60 appels de dessin ; il en coûte 2.
  */
-const BAMBOUS: Biome = {
+
+/**
+ * 🎋 Les cinq façons d'être un massif de bambous.
+ *
+ * ⚠️ Ce sont des NOMBRES, pas des comportements : chacun ne fait que pondérer
+ * des tirages déjà faits. Aucun n'ajoute un maillage — tout part dans les deux
+ * soudures existantes (`corps`, `feuilles`), donc le nombre d'appels de dessin
+ * est IDENTIQUE quoi qu'il arrive. C'est ce qui permet d'en tirer cinq sans
+ * payer : la forêt est déjà à 148 appels visibles, à deux doigts de la limite
+ * de confort (~150).
+ *
+ * `h` est la bande de hauteur en mètres, `remplissage` le nombre de fûts nus du
+ * plan intermédiaire, `feuilles` le nombre de lames par fût, `seche` la
+ * probabilité d'un chaume mort, `vide` l'ouverture de la bande proche, et
+ * `lisier` le débit du mur de forêt lointain.
+ */
+const CARACTERES = [
+  {
+    nom: 'futaie',
+    h: [12, 7], // 12 à 19 m : de grands chaumes bien droits
+    remplissage: 1,
+    feuilles: 3,
+    seche: 0.18,
+    vide: 0,
+    lisier: 1.15,
+    canopee: [11, 9], // la voûte est haute : on court dessous
+  },
+  {
+    nom: 'fourré',
+    h: [5, 4], // bas, dru
+    remplissage: 1.7,
+    feuilles: 5,
+    seche: 0.06,
+    vide: 0,
+    lisier: 0.85,
+    canopee: [6.5, 5], // et basse : c'est un tunnel de feuillage
+  },
+  {
+    nom: 'clairière',
+    h: [8, 5],
+    /*
+     * ⚠️ UNE CLAIRIÈRE N'EST PAS UN MASSIF MOINS DENSE, C'EST UN MASSIF DÉVASTÉ.
+     *
+     * Baisser `remplissage` partout ne donnerait qu'une forêt maigre — et une
+     * forêt maigre reste une forêt, seulement triste. Ce qui manque, c'est un
+     * trou qui a un BORD : la bande proche s'ouvre, et le rideau lointain, lui,
+     * reste debout juste derrière. L'œil lit alors une clairière ET une
+     * profondeur derrière elle — le seul couple qui dise « ça continue ».
+     */
+    remplissage: 0.45,
+    feuilles: 2,
+    seche: 0.1,
+    vide: 1,
+    lisier: 1.3, // le rideau lointain reste debout
+    canopee: [10, 8],
+  },
+  {
+    nom: 'jeunesse',
+    h: [3, 3],
+    remplissage: 1.25,
+    feuilles: 4,
+    seche: 0,
+    vide: 0.35,
+    lisier: 0.6, // un repeuplement ne cache pas la mature
+    canopee: [7, 5],
+  },
+  {
+    nom: 'sec',
+    h: [9, 5],
+    remplissage: 0.85,
+    feuilles: 1.5,
+    seche: 0.82, // un peuplement de vieux chaumes : presque tous morts
+    vide: 0,
+    lisier: 1,
+    canopee: [9, 7],
+  },
+] as const
+
+/**
+ * ————— Le mur de forêt : jusqu'où doit aller la forêt ? —————
+ *
+ * ⚠️ LE POINT QUI FAIT « PETITE FORÊT », ET IL EST MESURABLE.
+ *
+ * Le rideau de tiges s'arrêtait à 24 m du centre. Au-delà : le sol nu, puis la
+ * brume. À 28 m/s, en regardant droit devant, cet arrêt se VOIT — c'est une
+ * lisière, et une lisière dit « voici le bord ». On ne se figurait pas une
+ * forêt : on se figurait un bosquet encerclé de vide.
+ *
+ * Le mot clé est **lisière**. Il ne s'agit pas d'étendre le décor pour le rendre
+ * plus long — le lointain est déjà perdu dans la brume — mais de COMBLER
+ * L'INTERVALLE entre le rideau et elle, là où le vide se lisait.
+ *
+ * Où s'arrêter se mesure, il ne se devine pas. La brume va de `near = 26` à
+ * `far = 68`, donc :
+ *
+ * | distance | part de brume | ce qu'on lit |
+ * |---|---|---|
+ * | 24 m | 0 % | les tiges, toutes nettes — et le vide juste après |
+ * | 44 m | 43 % | une silhouette nette : c'est là qu'il faut du bois |
+ * | 60 m | 81 % | à peine plus qu'une ombre |
+ *
+ * La lisière s'arrête donc à **44 m**. Au-delà, on ne payerait que du brouillard
+ * en triangles.
+ *
+ * ⚠️ ELLE EST SEMÉE ENRACINÉE (√) ET SANS LE MOINDRE DÉTAIL. Comme les touffes :
+ * un tirage uniforme sur la distance entasserait tout contre le rideau et
+ * laisserait un vide derrière. Et le `tigeLoin` suffit — 4 pans, 8 triangles —
+ * car à 44 m un nœud ne se voit pas : il ne coûterait que du décor invisible.
+ */
+const LISIERE_FIN = 44
+
+/**
+ * ————— 🎚️ LE RÉGLAGE DE DÉCOR, lu par les biomes —————
+ *
+ * Une variable, un sens, une seule question : **combien de matière dans un
+ * massif de bordure ?**
+ *
+ * ⚠️ ELLE N'EST PAS LUE PAR LE NOMBRE DE MASSIFS. Ça, c'est l'écartement, et il
+ * vit dans la piste (`ecartDecor`), parce que c'est lui qui décide de ce qui est
+ *Visible dans le champ. Ici on ne décide que du CONTENU d'un massif déjà
+ * placé — donc le réglage ne peut pas déplacer un décor vers la piste, ni
+ * ouvrir un trou où passe le regard.
+ *
+ * Elle est bornée des deux côtés par construction : sous 0,5 la forêt cesserait
+ * d'être une forêt, et au-delà de 1,3 le pic d'appels de dessin n'augmenterait
+ * pas mais le budget de triangles, lui, continuerait de grossir.
+ */
+let densiteDecor = 1
+
+/**
+ * ⚠️ CE N'EST PAS UN CACHE, ET L'ARGUMENT EST IGNORÉ VOLONTAIREMENT.
+ *
+ * Le décor de bordure est'un POOL : chaque massif est bâti une fois, puis
+ * recyclé d'un bout à l'autre de la course. Changer la densité ne change donc
+ * rien aux massifs déjà construits — il faut vider le pool (cf.
+ * `Track::viderDecor`), sans quoi le réglage mettrait plusieurs centaines de
+ * mètres à se voir.
+ *
+ * Passer une qualité ici ne force donc AUCUNE reconstruction : c'est
+ * volontairement le soin de l'appelant, parce que lui seul sait s'il a le droit
+ * de faire sauter des maillages (au menu, oui ; en pleine course, non).
+ */
+export function setDensiteDecor(k: number) {
+  densiteDecor = Math.min(1.3, Math.max(0.5, k))
+}
+
+/** La densité courante — pour les bancs, qui doivent mesurer ce qu'on leur dit. */
+export function densiteCourante() {
+  return densiteDecor
+}
+
+export const BAMBOUS: Biome = {
   nom: 'Forêt de bambous',
   kanji: '竹',
   brume: 0x1c2e24,
@@ -1050,9 +1212,41 @@ const BAMBOUS: Biome = {
       ],
     }),
 
+  /*
+   * ————— 🎋 LES CARACTÈRES D'UN MASSIF —————
+   *
+   * ⚠️ LA GRANDE FORÊT N'EST PAS UNE QUESTION DE DENSITÉ.
+   *
+   * Tout ce qui précède raisonne en tiges par m², et c'est juste — mais cela
+   * décrit une forêt vue de près, à hauteur d'homme. Or ce qu'on voit en
+   * courant, c'est une SILHOUETTE qui se répète : une course en croise environ
+   * 140 massifs (2 bords × 480 m ÷ 7 m), et ils sortaient tous du même moule —
+   * mêmes hauteurs, même canopée, même teinte. L'œil accroche le motif bien
+   * avant le compte, et une forêt sans variété se lit comme un décor répété,
+   * donc comme PETIT : on en voit les bords, on en voit le bout.
+   *
+   * La densité ne se voit pas de loin ; la SILHOUETTE, si. D'où cinq
+   * caractères, tirés UN SEUL FOIS par massif et appliqués en réorientant des
+   * tirages qui existent déjà :
+   *
+   *  · FOUTAIE    — les grands chaumes droits, 12 à 19 m. C'est l'image qu'on
+   *    attend d'une bambouseraie, et elle ne peut pas être le cas PAR DÉFAUT :
+   *    si tous les massifs sont en futaie, plus aucun ne l'est.
+   *  · FOURRÉ     — bas, dru, illisible au travers. Il ferme le regard, et c'est
+   *    lui qui fait regretter la clairière qu'on vient de traverser.
+   *  · CLAIRIÈRE   — le massif le plus important du jeu, et le moins rempli. Une
+   *    bande vide au milieu, le rideau lointain intact : on voit PAR-DESSUS la
+   *    forêt, ce qui donne la profondeur qu'aucune densité ne donne.
+   *  · JEUNESSE    — des pousses de 3 à 6 m, fines et claires. Un repeuplement.
+   *  · SÈCHE       — un peuplement de vieux chaumes, presque tous secs.
+   *
+   * Aucun de ces caractères ne coûte un seul appel de dessin de plus : ils
+   * ne font que pondérer des tirages dont on dispose déjà. Coût : zéro.
+   */
   fabriqueDecor: (rng) => {
     const corps: Piece[] = []
     const feuilles: Piece[] = []
+    const car = CARACTERES[Math.floor(rng() * CARACTERES.length)]
 
     /*
      * ————— TROIS ÉTAGES, et le classement se fait sur le COÛT, pas la distance
@@ -1090,9 +1284,27 @@ const BAMBOUS: Biome = {
      * géométrie, répartition tout autre : des paquets denses, et de vraies
      * clairières entre eux.
      */
-    const semeTouffes = (etendue: number, profondeur: number, n: number) =>
+    /*
+     * ⚠️ `x0` N'EST PAS UN DÉTAIL : C'EST LA RÈGLE ABSOLUE DU JEU.
+     *
+     * Une touffe a un RAYON, et une tige peut donc tomber `r` mètres avant son
+     * centre. Semer les centres à partir de x = 0 ne met donc pas la forêt à
+     * 5,6 m du centre de la piste, comme le suppose `spawnDecor` : elle met
+     * la tige la plus advancee à 5,6 − 1,3 − rayon ≈ **3,35 m**.
+     *
+     * Or le mur est à 3,70 m. La tige la plus proche était donc plantée DANS le
+     * couloir, à 35 cm en dedans de la paroi — pile là où l'on pose le pied
+     * pour s'accrocher. C'est la règle absolue du jeu qui était violée :
+     * « rien ne masque jamais un obstacle ». Et personne ne l'avait vue : c'est
+     * une question de 2 cm d'un maillage, mesurée par le seul banc qui
+     * regarde la position du décor au lieu de regarder s'il s'affiche.
+     *
+     * `x0` est donc la garde : les centres commencent AU-DELÀ du plus grand
+     * rayon, donc aucune tige ne peut dépasser. 1,5 > 1,3 = rayon max.
+     */
+    const semeTouffes = (etendue: number, profondeur: number, n: number, x0 = 1.5) =>
       Array.from({ length: n }, () => ({
-        x: rng() * etendue,
+        x: x0 + rng() * etendue,
         z: (rng() - 0.5) * profondeur,
         // Serré : au-delà d'un mètre, on retombe sur du semis à plat.
         r: 0.45 + rng() * 0.85,
@@ -1110,12 +1322,50 @@ const BAMBOUS: Biome = {
       return { x: t.x + Math.cos(a) * d, z: t.z + Math.sin(a) * d }
     }
 
+    /*
+     * ————— ⚠️ LA CLAIRIÈRE S'OUVRE ICI, ET ELLE N'OUVRE QUE LA BANDE PROCHE —————
+     *
+     * Le trou ne se tire pas comme les autres : il faut qu'il soit au BON
+     * endroit, sinon ce n'est pas une clairière mais un massif raté.
+     *
+     * On garde donc la structure des touffes et on écarte celles qui tombent dans
+     * la bande médiane (1,5 m à 6 m du centre) — c'est celle qu'on regarde en
+     * courant, et celle dont le vide fait le plus d'effet. Le plan lointain, lui,
+     * n'est pas touché : c'est lui qui doit rester debout DERRIÈRE le trou. Sinon
+     * on ne verrait pas plus loin — on ne verrait que du vide.
+     *
+     * ⚠️ Le seuil est large exprès. Une clairière trop petite se lit comme un
+     * trou accidentel, et le joueur y voit un défaut d'affichage — ce qu'il faut
+     * précisément éviter.
+     */
     const touffesProches = semeTouffes(5, 22, 9)
+    /*
+     * ⚠️ LE TROU EST UN TIRAGE CONSOMMÉ, PAS UN TEST À CHAQUE TIGE.
+     *
+     * On ne rejetait pas les tiges une à une (`if (dans le trou) continue`) :
+     * cela consomme un nombre de tirages variable selon le masque, et la suite
+     * de la forêt en dépendait. La piste est donc décidée UNE fois, par
+     * massif, et appliquée ensuite à toutes les tiges.
+     */
+    const clairiere = car.vide * (0.75 + rng() * 0.5)
+    const touffesOuvertes = touffesProches.filter((t) => t.x < 1.5 + clairiere * 3.5)
     const detaillees = 26 + Math.floor(rng() * 12)
     for (let i = 0; i < detaillees; i++) {
-      const h = 7 + rng() * 7
+      /*
+       * ⚠️ La bande de HAUTEUR vient du caractère, pas du tirage libre.
+       *
+       * C'est le seul endroit où la hauteur décide de ce que le massif
+       * PROMET : un fourré bas sous un pan de canopée à 11 m se lirait comme
+       * deux forêts superposées. La bande est donc resserrée, et non
+       * simplement décalée — un massif ne doit avoir qu'une seule lecture.
+       */
+      const h = car.h[0] + rng() * car.h[1] * (0.45 + rng() * 0.55)
       const r = 0.085 + rng() * 0.05
-      const { x, z } = dansTouffe(touffesProches[Math.floor(rng() * touffesProches.length)])
+      const t =
+        touffesOuvertes.length && rng() < clairiere
+          ? touffesOuvertes[Math.floor(rng() * touffesOuvertes.length)]
+          : touffesProches[Math.floor(rng() * touffesProches.length)]
+      const { x, z } = dansTouffe(t)
       // Plus la tige est loin, plus elle est sombre : la profondeur se lit à la
       // valeur avant de se lire à la taille.
       const recul = Math.min(1, x / 5)
@@ -1175,9 +1425,22 @@ const BAMBOUS: Biome = {
 
       // Le feuillage : quelques lames en haut de tige. Sans ça, une forêt de
       // bambous ressemble à un parking à poteaux.
-      const lames = 2 + Math.floor(rng() * 3)
+      const lames = 1 + Math.floor(rng() * 2 + car.feuilles * 0.6)
       for (let k = 0; k < lames; k++) {
-        const hy = h * (0.68 + rng() * 0.3)
+        /*
+         * ⚠️ LE FEUILLAGE NE DESCEND JAMAIS SOUS 3,4 M — et c'est le personnage
+         * « jeunesse » qui l'impose.
+         *
+         * Le plus court de ses massifs fait 3 m, dont le feuillage partait à
+         * 68 % : 2 m de haut, à 5,6 m du centre. C'est la hauteur d'un coureur.
+         * Un plan vert de cette taille, planté sur le bord de la piste, se lit
+         * comme un élément de JEUX — alors que c'est de la végétation qui
+         * n'est pas là où l'on court. Or on ne réapprend pas à distinguer les
+         * deux en courant : c'est exactement le genre de détail qui fait crier
+         * au bug. Le plancher est donc une constante du décor, pas une règle
+         * du personnage.
+         */
+        const hy = Math.max(h * (0.68 + rng() * 0.3), 3.4)
         feuilles.push({
           geo: GEO.feuille.clone().scale(1.1 + rng() * 0.9, 0.16 + rng() * 0.12, 1),
           couleur: teinte(0x7fa04a, 0x35502a, rng() * 0.8),
@@ -1202,11 +1465,36 @@ const BAMBOUS: Biome = {
      * leurs nœuds à 28 m/s.
      */
     const touffesLarges = semeTouffes(11, 23, 27)
-    const simples = 152 + Math.floor(rng() * 58)
+    /*
+     * ⚠️ LE REMPLISSAGE SUIT LE CARACTÈRE, ET LA CLAIRIÈRE L'ÉVIDE.
+     *
+     * Un fourré en met 1,7 fois plus, une clairière la moitié — mais la
+     * clairière ne fait pas que réduire le nombre : elle ouvre un TROU, à un
+     * endroit donné. Une bande simplement moins dense reste une bande : c'est
+     * une forêt maigre, pas un espace vide. Les touffes ouvertes sont donc
+     * retirées de la réserve, comme pour les tiges détaillées.
+     */
+    const touffesRestaurees = touffesLarges.filter((t) => t.x > 1.2 + clairiere * 4)
+    /*
+     * ⚠️ LE REMPLISSAGE EST LE SEUL POSTE QUI RÉPOND À PEINE À LA DENSITÉ.
+     *
+     * C'est le plan le plus touffu, donc celui dont la baisse se voit le plus
+     * (une bande de 2 ou 3 tiges se lit comme une rangée, pas comme un bois) ;
+     * mais c'est aussi le moins cher en géométrie. On ne le coupe donc que de
+     * moitié au maximum, quel que soit le réglage, et la lisière — qui porte
+     * l'horizon — est coupée de moitié aussi.
+     */
+    const simples = Math.round(
+      (152 + Math.floor(rng() * 58)) * car.remplissage * (0.62 + 0.38 * densiteDecor)
+    )
     for (let i = 0; i < simples; i++) {
-      const h = 7 + rng() * 8
+      const h = car.h[0] + rng() * car.h[1] * (0.5 + rng() * 0.5)
       const r = 0.085 + rng() * 0.055
-      const { x, z } = dansTouffe(touffesLarges[Math.floor(rng() * touffesLarges.length)])
+      const t =
+        touffesRestaurees.length && rng() < clairiere * 0.8
+          ? touffesRestaurees[Math.floor(rng() * touffesRestaurees.length)]
+          : touffesLarges[Math.floor(rng() * touffesLarges.length)]
+      const { x, z } = dansTouffe(t)
       const recul = Math.min(1, Math.max(0, x) / 11)
       /*
        * 🟤 Une tige sur douze est SÈCHE.
@@ -1216,7 +1504,7 @@ const BAMBOUS: Biome = {
        * paquet serré de tiges identiques se lit comme un motif répété — et
        * c'est justement en les groupant qu'on rendrait ce défaut visible.
        */
-      const seche = rng() < 0.085
+      const seche = rng() < car.seche
       corps.push({
         geo: GEO.tigeCreuse.clone().scale(r, h, r),
         couleur: seche
@@ -1243,9 +1531,10 @@ const BAMBOUS: Biome = {
        * Deux ou trois lames par tige suffisent — à 2 triangles pièce, c'est
        * l'ajout le moins cher et le plus décisif du décor.
        */
-      const lames = 3 + Math.floor(rng() * 3)
+      const lames = 2 + Math.floor(rng() * 2 + car.feuilles * 0.5)
       for (let k = 0; k < lames; k++) {
-        const hy = h * (0.6 + rng() * 0.38)
+        // Même plancher qu'au plan détaillé : 3,4 m. Voir le commentaire là-bas.
+        const hy = Math.max(h * (0.6 + rng() * 0.38), 3.4)
         feuilles.push({
           geo: GEO.feuille.clone().scale(1.3 + rng() * 1.2, 0.2 + rng() * 0.16, 1),
           couleur: teinte(0x6f9243, 0x2b4322, recul * 0.6 + rng() * 0.4),
@@ -1299,7 +1588,16 @@ const BAMBOUS: Biome = {
      */
     const loin = 233 + Math.floor(rng() * 70)
     for (let i = 0; i < loin; i++) {
-      const h = 13 + rng() * 11
+      /*
+       * ⚠️ LE RIDEAU suit le caractère EN TAILLE, mais garde ses 5→24 m.
+       *
+       * Un fourré n'a pas besoin d'un rideau de 24 m de haut : il n'en montre
+       * que la moitié, et l'autre moitié ne sert qu'à consummer des triangles.
+       * La hauteur suit donc le caractère — mais l'EMPRISE, elle, ne bouge pas :
+       * c'est elle qui comble le vide, et une clairière doit garder son mur
+       * debout derrière le trou.
+       */
+      const h = car.h[0] * 1.35 + rng() * car.h[1] * 1.4
       const r = 0.11 + rng() * 0.08
       corps.push({
         geo: GEO.tigeLoin.clone().scale(r, h, r),
@@ -1311,6 +1609,90 @@ const BAMBOUS: Biome = {
         z: (rng() - 0.5) * 24,
         rz: (rng() - 0.5) * 0.1,
       })
+    }
+
+    /*
+     * ————— 🎋 LE MUR DE FORÊT : 24 → 44 m —————
+     *
+     * C'est la lisière, et c'est elle qui faisait dire « petit ». Le vide de
+     * 24 à 44 m se lisait comme un bord de décor. On le remplit avec des tiges
+     * de plus en plus espacées — enracinées, sinon elles se collent au rideau et
+     * laissent le même trou 10 m plus loin.
+     *
+     * ⚠️ ELLES VONT DANS `corps`, PAS DANS UN TROISIÈME MAILLAGE.
+     *
+     * La tentation est évidente — un plan « lointain lointain », son propre
+     * matériau. C'est exactement ce qu'il ne faut pas : la forêt est déjà à 148
+     * appels visibles, à deux doigts de la limite de confort. Un troisième
+     * maillage par massif, c'est +1 appel PAR MASSIF, soit une vingtaine de
+     * plus au pic. Ici, la lisière part dans la soudure du solide : elle est
+     * gratuite en appels de dessin, et elle ne coûte que ses 8 triangles —
+     * qu'on paie sur le budget de géométrie, lequel a de la marge.
+     */
+    /*
+     * ⚠️ LA LISIÈRE A UN PLANCHER, ET IL N'EST PAS NUL.
+     *
+     * À densité 0,5 on pourrait la supprimer : les 24 m du rideuse suffiraient
+     * à une pixélisation grossière. On ne le fait pas, parce que le vide de 24 à
+     * 44 m ne se voit pas « moins » en moins de pixels — il se voit moins, c'est
+     * tout. Le plancher est à 55 tiges, soit 0,05/m² : encore une lisière,
+     * juste plus claire. C'est le prix de la lisière, et il est payé partout.
+     */
+    const lisieres = Math.max(
+      55,
+      Math.round((140 + rng() * 70) * car.lisier * densiteDecor)
+    )
+    for (let i = 0; i < lisieres; i++) {
+      const h = car.h[0] * 1.3 + rng() * car.h[1] * 1.3
+      corps.push({
+        geo: GEO.tigeLoin.clone().scale(0.1 + rng() * 0.07, h, 0.1 + rng() * 0.07),
+        couleur: teinte(0x24341e, 0x101810, rng()),
+        // Enracinée : dense contre le rideau, clairsemée jusqu'à la brume.
+        x: 24 + Math.sqrt(rng()) * (LISIERE_FIN - 24),
+        y: h / 2,
+        z: (rng() - 0.5) * 26,
+      })
+    }
+
+    /*
+     * ————— 🎋 LES FÛTS-REPÈRES : ce qui donne l'échelle —————
+     *
+     * Une forêt sans grand rien n'a pas de dimension : on ne peut pas dire si
+     * elle fait 20 mètres de haut ou 5. Deux ou trois fûts qui sortent du lot,
+     * plus hauts que tout le reste et plantés près de la piste, donnent l'échelle
+     * à tout ce qui les entoure — et ils défilent : en courant à 28 m/s, un
+     * repère passe en une demi-seconde et le cerveau le lit comme un mouvement.
+     *
+     * ⚠️ UN SEUL SUR DEUX MASSIFS. Les mettre partout les transforme en
+     * décor : un motif régulier s'annule, c'est tout le principe des fouillis.
+     */
+    if (rng() < 0.5) {
+      for (let k = 0; k < 2 + Math.floor(rng() * 2); k++) {
+        const h = car.h[0] + car.h[1] + 5 + rng() * 6 // 20 à 30 m
+        const x = 5.2 + rng() * 2.4 // près de la piste, mais jamais dessus
+        const z = (rng() - 0.5) * 20
+        corps.push({
+          geo: GEO.tigeCreuse.clone().scale(0.17, h, 0.17),
+          couleur: teinte(0x7d9a4c, 0x2c4022, Math.min(1, x / 5) * 0.7 + rng() * 0.2),
+          x,
+          y: h / 2,
+          z,
+          rz: (rng() - 0.5) * 0.09,
+        })
+        // Un peu de feuillage tout en haut : un fût nu à 25 m se lit comme un
+        // poteau, pas comme un arbre.
+        for (let f = 0; f < 5; f++) {
+          feuilles.push({
+            geo: GEO.feuille.clone().scale(1.3 + rng() * 1.1, 0.2, 1),
+            couleur: teinte(0x6f9243, 0x2b4322, rng()),
+            x: x + (rng() - 0.5) * 1.6,
+            y: h * (0.74 + rng() * 0.24),
+            z: z + (rng() - 0.5) * 1.6,
+            ry: (rng() - 0.5) * 1,
+            rz: rng() * Math.PI,
+          })
+        }
+      }
     }
 
     /*
@@ -1346,9 +1728,31 @@ const BAMBOUS: Biome = {
      *  · elles sont trois fois plus PETITES et deux fois plus nombreuses. Cent
      *    petites lames se moyennent ; trente grandes clignotent.
      */
-    const canopee = 190 + Math.floor(rng() * 70)
+    /*
+     * ⚠️ LA CANOPÉE SUIT LA DENSITÉ, AVEC UN PLANCHER DE 90 LAMES.
+     *
+     * C'est le plan le plus cher du massif en MATIÈRE (190 à 260 lames), et
+     * c'est celui qu'on voit le plus : la voûte est en haut de l'écran en
+     * permanence. Mais il est aussi le seul qui ne se voie pas quand il
+     * manque — une voûte absente se lit comme un ciel, pas comme un réglage
+     * graphique. D'où le plancher : on éclaircit la canopée, on ne la supprime
+     * pas. Elle reste bien plus nombreuse que les feuilles d'une tige.
+     */
+    const canopee = Math.max(
+      90,
+      Math.round(
+        (190 + Math.floor(rng() * 70)) * (car.remplissage > 1.4 ? 1.1 : 1) * densiteDecor
+      )
+    )
     for (let i = 0; i < canopee; i++) {
-      const hy = 8 + rng() * 12
+      /*
+       * ⚠️ LA VOÛTE SUIT LA HAUTEUR DES TIGES, sinon elle se détache.
+       *
+       * Une canopée à 20 m sur un fourré de 6 m, ce n'est pas une voûte, c'est
+       * un plafond en l'air — et le joueur y lit un décor mal placé. On la cale
+       * donc sur la bande du caractère, un peu au-dessus.
+       */
+      const hy = car.canopee[0] + rng() * car.canopee[1]
       feuilles.push({
         geo: GEO.feuille.clone().scale(1.2 + rng() * 1.6, 0.7 + rng() * 1.0, 1),
         couleur: teinte(0x4c6c33, 0x22331a, rng() * 0.9),
@@ -1369,12 +1773,14 @@ const BAMBOUS: Biome = {
     }
 
     // ————— Le sol : litière et jeunes pousses —————
+    // ⚠️ 1,5 m et non 0 : même règle que les touffes, ces lames sont des
+    // géométries larges et la plus petite peut déborder de son point d'entrée.
     const litiere = 7 + Math.floor(rng() * 6)
     for (let i = 0; i < litiere; i++) {
       feuilles.push({
         geo: GEO.feuille.clone().scale(0.5 + rng() * 1.3, 0.3 + rng() * 0.6, 1),
         couleur: teinte(0x4a4a24, 0x26301a, rng()),
-        x: rng() * 6,
+        x: 1.5 + rng() * 4.5,
         y: 0.03, // à ras du sol, sinon ça scintille contre lui
         z: (rng() - 0.5) * 18,
         rx: -Math.PI / 2,
@@ -1387,7 +1793,7 @@ const BAMBOUS: Biome = {
       corps.push({
         geo: GEO.tigeCreuse.clone().scale(0.05, h, 0.05),
         couleur: teinte(0x86a352, 0x4e6a30, rng()),
-        x: rng() * 6,
+        x: 1.5 + rng() * 4.5,
         y: h / 2,
         z: (rng() - 0.5) * 18,
         rz: (rng() - 0.5) * 0.4,
@@ -1466,10 +1872,14 @@ const BAMBOUS: Biome = {
        * Les deux montants qui la portent.
        *
        * Volontairement FINS, et plantés au bord exact de la ligne (±0,85 m) :
-       * ils expliquent pourquoi la perche tient en l'air, sans jamais se
-       * trouver sur la trajectoire d'un joueur — qui court au centre de sa
-       * ligne. Ils ne sont pas dans la boîte de collision : un montant épais
-       * aurait été un mensonge visuel.
+       * ils expliquent pourquoi la perche tient en l'air sans encombrer le
+       * centre de la voie, là où l'on court.
+       *
+       * ⚠️ Ils DESCENDENT SOUS LA BOÎTE, et c'est voulu. La boîte de la
+       * glissade couvre toute la largeur de la ligne entre 1,30 m et 1,80 m —
+       * pas un centimètre plus bas. Un joueur qui glisse traverse donc les
+       * montants sans rien heurter : ils portent la barre, ils ne barrent pas
+       * le passage. Les faire épais laisserait croire le contraire.
        */
       for (const nx of [-0.85, 0.85]) {
         p.push({
@@ -1776,6 +2186,130 @@ const VILLAGE: Biome = {
    */
   plateformeAjouree: true,
 
+  /*
+   * ————— 🔥 Les obstacles du village : du BOIS BRÛLÉ —————
+   *
+   * Le biome apporte sa matière — des poutres carbonisées, tombées de charpentes
+   * qui ont cédé — et l'accent de couleur reste celui du jeu : vermillon pour
+   * « saute », or pour « glisse », sombre pour « change de ligne ».
+   *
+   * ⚠️ LE FEU EST UN ACCENT, PAS LA LECTURE. Il aurait été tentant de tout
+   * embraser, mais c'est le biome le plus sombre du jeu ET celui où l'on voit le
+   * moins loin (72 m) : une braise sur chaque obstacle noierait le seul signal
+   * qui compte — la couleur qui dit QUOI FAIRE. Les braises ne se posent donc
+   * que là où elles ne trompent pas : sous une poutre au sol, jamais sur la
+   * barre qu'il faut lire.
+   */
+  fabriqueObstacle: (kind, rng) => {
+    const corps: Piece[] = []
+    const feux: Piece[] = []
+    const CHARBON = 0x1d1410
+    const BOIS = 0x3a2a1c
+
+    if (kind === 'saut') {
+      // Une poutre de charpente tombée en travers : ça s'enjambe.
+      corps.push({
+        geo: GEO.bloc.clone().scale(1.9, 0.34, 0.34),
+        couleur: teinte(BOIS, CHARBON, rng()),
+        x: 0, y: 0.3, z: 0,
+        rz: (rng() - 0.5) * 0.06,
+      })
+      // Les ferrures VERMILLON : c'est elles qu'on voit arriver de loin.
+      for (const nx of [-0.62, 0.62]) {
+        corps.push({
+          geo: GEO.bloc.clone().scale(0.12, 0.42, 0.42),
+          couleur: 0xc33a2c,
+          x: nx, y: 0.3, z: 0,
+        })
+      }
+      // Deux moellons qui la calent : sans eux, la poutre a l'air de flotter.
+      for (const nx of [-0.88, 0.88]) {
+        corps.push({
+          geo: GEO.caillou.clone().scale(0.18, 0.14, 0.16),
+          couleur: 0x2b2119,
+          x: nx, y: 0.09, z: 0.2,
+          ry: rng() * Math.PI,
+        })
+      }
+      // Les braises SOUS la poutre : elles la soulignent sans la masquer.
+      for (const nx of [-0.4, 0.15, 0.55]) {
+        feux.push({
+          geo: GEO.bloc.clone().scale(0.16, 0.09, 0.1),
+          couleur: teinte(0xffc25c, 0xbf2f1e, rng()),
+          x: nx, y: 0.06, z: 0.19,
+        })
+      }
+    } else if (kind === 'glissade') {
+      // Une panne de toiture restée en l'air : on passe DESSOUS.
+      corps.push({
+        geo: GEO.bloc.clone().scale(1.8, 0.3, 0.3),
+        couleur: teinte(BOIS, CHARBON, rng() * 0.6),
+        x: 0, y: 1.55, z: 0,
+        rz: (rng() - 0.5) * 0.05,
+      })
+      // Les liens DORÉS, l'accent du « glisse » — le même que partout ailleurs.
+      for (const nx of [-0.56, 0.56]) {
+        corps.push({
+          geo: GEO.anneau.clone().scale(0.23, 0.19, 0.23),
+          couleur: 0xd6ac5a,
+          x: nx, y: 1.55, z: 0, rz: Math.PI / 2,
+        })
+      }
+      /*
+       * Les deux montants, au bord EXACT de la ligne (±0,85 m) et volontairement
+       * fins : ils expliquent que la panne tienne sans encombrer le centre de la
+       * voie.
+       *
+       * ⚠️ Ils descendent SOUS la boîte, qui ne couvre que 1,30 m à 1,80 m : on
+       * les traverse en glissant, et c'est ce qu'il faut. Un montant épais
+       * laisserait croire qu'il barre aussi.
+       */
+      for (const nx of [-0.85, 0.85]) {
+        corps.push({
+          geo: GEO.bloc.clone().scale(0.1, 1.7, 0.1),
+          couleur: CHARBON,
+          x: nx, y: 0.85, z: 0,
+          rz: (rng() - 0.5) * 0.04,
+        })
+      }
+    } else {
+      /*
+       * Un pan de mur effondré : infranchissable, il faut changer de ligne.
+       *
+       * C'est la VALEUR très sombre qui dit « on ne passe pas », pas la teinte —
+       * exactement comme la palissade de la forêt. Dans un biome orange, un
+       * obstacle noir tranche mieux qu'un obstacle rouge.
+       */
+      const n = 5
+      for (let i = 0; i < n; i++) {
+        const h = 2.4 - rng() * 0.22
+        corps.push({
+          geo: GEO.bloc.clone().scale(1.6 / n - 0.02, h, 0.34),
+          couleur: teinte(0x241610, 0x0e0a08, rng()),
+          x: -0.72 + (1.44 / (n - 1)) * i,
+          y: h / 2, z: 0,
+          rz: (rng() - 0.5) * 0.04,
+        })
+      }
+      // Les deux entretoises qui tiennent encore le pan debout.
+      for (const hy of [0.75, 1.9]) {
+        corps.push({
+          geo: GEO.bloc.clone().scale(1.7, 0.13, 0.12),
+          couleur: 0x3d2a1c,
+          x: 0, y: hy, z: -0.18,
+        })
+      }
+      // Un reste de braise à son pied : le mur a brûlé, il fume encore.
+      feux.push({
+        geo: GEO.bloc.clone().scale(0.9, 0.08, 0.1),
+        couleur: 0xbf2f1e,
+        x: 0, y: 0.05, z: 0.2,
+      })
+    }
+
+    return groupe(assemble(corps, MAT_SOLIDE), assemble(feux, MAT_LUMIERE))
+  },
+
   fabriquePlateforme: (hauteur, largeur, avecRampe) =>
     plateformeSimple(hauteur, largeur, avecRampe, {
       tablier: 0x4a3524, // du bois roussi, pas encore charbon
@@ -1977,6 +2511,124 @@ const PONT: Biome = {
    */
   plateformeAjouree: true,
 
+  /*
+   * ————— 🏮 Les obstacles du pont : le CHANTIER d'un ouvrage —————
+   *
+   * Sa matière à lui : des planches clouées, des cordages, et le papier des
+   * lanternes. Un pont en travaux, barré de ce qu'on y a laissé — c'est la seule
+   * lecture qui explique des obstacles au milieu d'un tablier.
+   *
+   * ⚠️ LE BIOME LE PLUS SOMBRE APRÈS LE VILLAGE, et le plus froid. Tout y vire à
+   * l'indigo, donc un obstacle indigo disparaîtrait. Les trois sont bâtis en
+   * BOIS CLAIR — la seule matière chaude du décor, celle des plateformes — et
+   * l'accent de couleur les départage : vermillon « saute », or « glisse »,
+   * ardoise noire « change de ligne ».
+   *
+   * 🏮 La lanterne trouve ici son emploi le plus juste : suspendue à un cordage
+   * tendu en travers, elle EST le signal « baisse-toi ». C'est le seul biome où
+   * l'accent doré est aussi une source de lumière, et non une peinture.
+   */
+  fabriqueObstacle: (kind, rng) => {
+    const corps: Piece[] = []
+    const lueurs: Piece[] = []
+    const BOIS = 0x7a6242
+    const BOIS_SOMBRE = 0x4a3a2c
+    const ARDOISE = 0x2b3145
+
+    if (kind === 'saut') {
+      // Un chevalet de charpentier posé en travers : ça s'enjambe.
+      corps.push({
+        geo: GEO.bloc.clone().scale(1.85, 0.2, 0.3),
+        couleur: teinte(BOIS, BOIS_SOMBRE, rng() * 0.5),
+        x: 0, y: 0.5, z: 0,
+      })
+      // La bande VERMILLON, en plein sur le dessus : c'est elle qu'on lit.
+      corps.push({
+        geo: GEO.bloc.clone().scale(1.9, 0.09, 0.34),
+        couleur: 0xc33a2c,
+        x: 0, y: 0.58, z: 0,
+      })
+      // Les quatre pieds, croisés comme ceux d'un vrai chevalet.
+      for (const nx of [-0.66, 0.66]) {
+        for (const c of [-1, 1]) {
+          corps.push({
+            geo: GEO.bloc.clone().scale(0.08, 0.52, 0.08),
+            couleur: BOIS_SOMBRE,
+            x: nx + c * 0.06, y: 0.26, z: c * 0.11,
+            rz: c * 0.14,
+          })
+        }
+      }
+    } else if (kind === 'glissade') {
+      // Un cordage tendu d'une rambarde à l'autre : on passe DESSOUS.
+      corps.push({
+        geo: GEO.tige.clone().scale(0.07, 1.8, 0.07),
+        couleur: 0x8a7a5c,
+        x: 0, y: 1.62, z: 0,
+        rz: Math.PI / 2,
+      })
+      /*
+       * 🏮 Trois lanternes de papier qui y pendent. Ce sont elles l'accent DORÉ
+       * du « glisse » — et ici il éclaire vraiment, au lieu d'être peint.
+       */
+      for (const nx of [-0.55, 0, 0.55]) {
+        // La ficelle : sans elle, la lanterne flotte sous la corde.
+        corps.push({
+          geo: GEO.bloc.clone().scale(0.02, 0.1, 0.02),
+          couleur: 0x8a7a5c,
+          x: nx, y: 1.55, z: 0,
+        })
+        lueurs.push({
+          geo: GEO.bloc.clone().scale(0.2, 0.26, 0.2),
+          couleur: 0xffcf87,
+          x: nx, y: 1.4, z: 0,
+        })
+      }
+      // Les deux mâts qui tendent le cordage, au bord exact de la ligne.
+      for (const nx of [-0.85, 0.85]) {
+        corps.push({
+          geo: GEO.bloc.clone().scale(0.09, 1.78, 0.09),
+          couleur: 0x4a3a4e,
+          x: nx, y: 0.89, z: 0,
+        })
+      }
+    } else {
+      /*
+       * Une pile de caisses de chantier : infranchissable, il faut s'écarter.
+       *
+       * C'est la VALEUR très sombre qui dit « on ne passe pas ». Les cerclages
+       * de bois clair suffisent à ce qu'on lise des caisses et non un bloc, sans
+       * jamais éclaircir l'ensemble.
+       */
+      const rangs = [
+        { y: 0.4, n: 2, h: 0.8 },
+        { y: 1.2, n: 2, h: 0.8 },
+        { y: 2.0, n: 1, h: 0.8 },
+      ]
+      for (const r of rangs) {
+        for (let i = 0; i < r.n; i++) {
+          const larg = 1.66 / r.n
+          corps.push({
+            geo: GEO.bloc.clone().scale(larg - 0.04, r.h - 0.04, 0.34),
+            couleur: teinte(ARDOISE, 0x151a2c, rng()),
+            x: -0.83 + larg * (i + 0.5),
+            y: r.y, z: 0,
+            rz: (rng() - 0.5) * 0.03,
+          })
+          // Le cerclage clair : deux traverses par caisse, en croix plate.
+          corps.push({
+            geo: GEO.bloc.clone().scale(larg - 0.04, 0.06, 0.37),
+            couleur: BOIS_SOMBRE,
+            x: -0.83 + larg * (i + 0.5),
+            y: r.y, z: 0,
+          })
+        }
+      }
+    }
+
+    return groupe(assemble(corps, MAT_SOLIDE), assemble(lueurs, MAT_LUMIERE))
+  },
+
   fabriquePlateforme: (hauteur, largeur, avecRampe) =>
     plateformeSimple(hauteur, largeur, avecRampe, {
       tablier: 0x7a6242, // des planches claires : elles doivent trancher sur l'indigo
@@ -2035,7 +2687,7 @@ const PONT: Biome = {
         { y: 5.35, e: 0.12, couleur: 0x434b68 },
       ],
     }),
-  fabriqueDecor: (rng) => {
+  fabriqueDecor: (rng, cote) => {
     const corps: Piece[] = []
     const lueurs: Piece[] = []
 
@@ -2102,6 +2754,142 @@ const PONT: Biome = {
         geo: GEO.bloc.clone().scale(0.42, 0.6, 0.42),
         couleur: 0xffcf87, x: 0, y: 2.1, z: 0,
       })
+    }
+
+    /*
+     * ————— 🏠 Les MAISONS SUR PILOTIS —————
+     *
+     * Une berge habitée plutôt qu'un plan d'eau vide. Elles disent la même chose
+     * que le lac qu'elles remplacent — on longe de l'eau — mais elles le disent
+     * par une SILHOUETTE, pas par une tache au sol. À 28 m/s et de biais, une
+     * surface horizontale ne se voit presque pas ; un volume sur pieds, si.
+     *
+     * ⚠️ LE TOIT ROUGE EST TOUT L'ENJEU. C'est le biome le plus froid et le plus
+     * sombre du jeu : une maison de bois brun s'y noierait. Le toit vif est la
+     * seule chose qu'on lira à 92 m de brume, et c'est lui qui doit porter la
+     * lecture — le reste n'est que du détail qu'on découvre en passant.
+     *
+     * ⚠️ Une sur quatorze (7 %). Le décor tombe tous les 8 m de chaque côté,
+     * soit ~80 massifs par bord sur les 640 m du biome : cela fait cinq ou six
+     * maisons par bord, assez pour un hameau qui borde la voie, trop peu pour
+     * une rue continue — ce qui ferait mur et fermerait le paysage.
+     */
+    if (rng() < 0.07) {
+      /*
+       * ⚠️ LES DEUX BORDS N'ONT PAS LA MÊME ÉCHELLE.
+       *
+       * À gauche, des maisons à hauteur d'homme ; à droite, les mêmes en bien
+       * plus grand. Ce n'est pas une fantaisie : deux rives identiques se lisent
+       * comme un couloir tapissé, et l'œil n'y accroche rien. En cassant la
+       * symétrie, on donne une ORIENTATION au paysage — on sait de quel côté on
+       * regarde, ce qui est précieux dans le biome le plus sombre du jeu.
+       *
+       * Les grandes partent aussi plus loin (`cx` suit la largeur) : une maison
+       * de six mètres plantée à la distance d'une petite viendrait boucher le
+       * bord de la voie.
+       */
+      const droite = cote > 0
+      const ech = droite ? 1.45 + rng() * 0.55 : 0.88 + rng() * 0.35
+      const larg = 2.7 * ech
+      const prof = 2.5 * ech
+      const pil = 1.15 * ech // la hauteur des pilotis
+      const murs = 1.75 * ech
+      const cx = 4.2 + larg / 2 // au-delà des pylônes, jamais devant eux
+      const tourne = (rng() - 0.5) * 0.5
+
+      // Les PILOTIS : six pieds, plus fins que hauts. C'est ce qui fait lire
+      // « posée sur l'eau » avant même qu'on voie l'eau.
+      for (const sx of [-1, 0, 1]) {
+        for (const sz of [-1, 1]) {
+          corps.push({
+            geo: GEO.tige.clone().scale(0.09 * ech, pil, 0.09 * ech),
+            couleur: teinte(0x6b4f30, 0x4a3722, rng()),
+            x: cx + sx * (larg / 2 - 0.16),
+            y: pil / 2,
+            z: sz * (prof / 2 - 0.16),
+          })
+        }
+      }
+
+      // Le plancher, qui coiffe les pilotis et porte tout le reste.
+      corps.push({
+        geo: GEO.bloc.clone().scale(larg + 0.24, 0.14 * ech, prof + 0.5),
+        couleur: 0x7a5c38,
+        x: cx, y: pil, z: 0, ry: tourne,
+      })
+
+      // Le corps de la maison : du bois clair, la seule matière chaude du biome.
+      corps.push({
+        geo: GEO.bloc.clone().scale(larg, murs, prof),
+        couleur: teinte(0xa8804a, 0x8a6538, rng() * 0.6),
+        x: cx, y: pil + murs / 2, z: 0, ry: tourne,
+      })
+
+      /*
+       * 🔴 LE TOIT, en pyramide à quatre pans.
+       *
+       * `GEO.cone` a QUATRE côtés : pivoté d'un huitième de tour, sa base carrée
+       * s'aligne sur les murs et l'on obtient une croupe, pas un cône. Il déborde
+       * largement (×1,35) — un toit qui affleure les murs se lit comme un
+       * couvercle ; c'est l'avancée qui fait l'auvent, et l'ombre dessous.
+       */
+      corps.push({
+        geo: GEO.cone.clone().scale(larg * 0.96, 1.05 * ech, prof * 1.0),
+        couleur: teinte(0xc4342a, 0x9c2a22, rng() * 0.7),
+        x: cx,
+        y: pil + murs + 0.5 * ech,
+        z: 0,
+        ry: tourne + Math.PI / 4,
+      })
+
+      // La VÉRANDA : un plancher qui dépasse côté piste, et sa balustrade. C'est
+      // le détail qui fait « habitée » plutôt que « cabane ».
+      corps.push({
+        geo: GEO.bloc.clone().scale(0.55 * ech, 0.1 * ech, prof * 0.8),
+        couleur: 0x8a6538,
+        x: cx - larg / 2 - 0.24 * ech, y: pil + 0.06, z: 0, ry: tourne,
+      })
+      for (const hy of [0.32, 0.62]) {
+        corps.push({
+          geo: GEO.bloc.clone().scale(0.06, 0.05, prof * 0.78),
+          couleur: 0x9c7444,
+          x: cx - larg / 2 - 0.42 * ech, y: pil + hy * ech, z: 0, ry: tourne,
+        })
+      }
+
+      // La porte et deux fenêtres, en creux sombre sur la façade.
+      corps.push({
+        geo: GEO.bloc.clone().scale(0.42 * ech, 0.95 * ech, 0.06),
+        couleur: 0x3a2a1c,
+        x: cx - larg / 2 - 0.01, y: pil + 0.5 * ech, z: 0, ry: tourne,
+      })
+      for (const sz of [-1, 1]) {
+        corps.push({
+          geo: GEO.bloc.clone().scale(0.06, 0.42 * ech, 0.4 * ech),
+          couleur: 0x3a2f52, // le bleu profond des volets, comme sur la photo
+          x: cx - larg / 2 - 0.01,
+          y: pil + murs * 0.62,
+          z: sz * prof * 0.28,
+          ry: tourne,
+        })
+      }
+
+      /*
+       * 🏮 Une lanterne sous l'auvent, une fois sur deux.
+       *
+       * Elle ne sert pas à éclairer la maison mais à la SITUER : un point chaud
+       * accroche l'œil à 90 m, là où la silhouette n'est encore qu'une masse.
+       * C'est le même rôle que la lanterne du mât, et la même teinte.
+       */
+      if (rng() < 0.5) {
+        lueurs.push({
+          geo: GEO.bloc.clone().scale(0.2 * ech, 0.26 * ech, 0.2 * ech),
+          couleur: 0xffcf87,
+          x: cx - larg / 2 - 0.3 * ech,
+          y: pil + murs * 0.9,
+          z: prof * 0.3,
+        })
+      }
     }
 
     return groupe(assemble(corps, MAT_SOLIDE), assemble(lueurs, MAT_LUMIERE))
@@ -2437,9 +3225,12 @@ const FUJI: Biome = {
       }
       /*
        * Les deux montants, plantés au bord exact de la ligne (±0,85 m) et
-       * volontairement fins : ils expliquent que la poutre tienne, sans jamais
-       * se trouver là où l'on court. Ils ne sont pas dans la boîte — un montant
-       * épais serait un mensonge visuel.
+       * volontairement fins : ils expliquent que la poutre tienne sans encombrer
+       * le centre de la voie.
+       *
+       * ⚠️ Ils descendent SOUS la boîte, qui ne couvre que 1,30 m à 1,80 m : on
+       * les traverse en glissant. Un montant épais laisserait croire qu'il barre
+       * aussi le bas.
        */
       for (const nx of [-0.85, 0.85]) {
         p.push({
@@ -2456,38 +3247,33 @@ const FUJI: Biome = {
       }
     } else {
       /*
-       * Le ROCHER : la masse infranchissable, celle de l'image de référence.
+       * ————— Le ROCHER : UN SEUL, et gros —————
        *
-       * Un seul gros dodécaèdre plutôt qu'un empilement — c'est sa silhouette
-       * unique et anguleuse qu'on reconnaît de loin, et la brume du biome porte
-       * à 105 m. Les éclats du pied ne sont là que pour qu'il ne semble pas
-       * posé sur le sol comme un dé.
+       * Il en portait trois : un gros et deux éclats calés au pied. Les éclats
+       * partent. Ce qu'on reconnaît d'un rocher à 105 m de brume, c'est une
+       * SILHOUETTE — une seule masse anguleuse. Trois volumes se lisaient comme
+       * un éboulis, c'est-à-dire comme quelque chose qu'on pourrait contourner
+       * ou escalader. Un bloc unique ne laisse aucun doute : on change de ligne.
+       *
+       * Il est élargi et posé plus bas pour occuper à lui seul la place que les
+       * trois tenaient — un rocher qui rétrécit en perdant ses éclats aurait
+       * l'air d'avoir maigri, pas d'avoir été simplifié.
        */
       p.push({
-        geo: GEO.caillou.clone().scale(1.12, 1.28, 0.42),
+        geo: GEO.caillou.clone().scale(1.2, 1.34, 0.46),
         couleur: teinte(ROCHE, 0x2c3550, rng()),
-        x: 0, y: 1.18, z: 0,
+        x: 0, y: 1.12, z: 0,
         ry: rng() * Math.PI,
         rz: (rng() - 0.5) * 0.18,
       })
       // La calotte de neige, sur le dessus seulement : c'est elle qui donne la
       // hauteur exacte à franchir… et qui dit qu'on ne la franchira pas.
       p.push({
-        geo: GEO.caillou.clone().scale(0.96, 0.3, 0.36),
+        geo: GEO.caillou.clone().scale(1, 0.3, 0.38),
         couleur: NEIGE,
-        x: 0, y: 2.3, z: 0,
+        x: 0, y: 2.28, z: 0,
         ry: rng() * Math.PI,
       })
-      // Deux blocs plus petits calés contre le pied, de part et d'autre.
-      for (const nx of [-0.78, 0.8]) {
-        p.push({
-          geo: GEO.caillou.clone().scale(0.42, 0.5, 0.3),
-          couleur: teinte(ROCHE_CLAIRE, ROCHE, rng()),
-          x: nx, y: 0.34, z: 0.1,
-          ry: rng() * Math.PI,
-          rz: (rng() - 0.5) * 0.5,
-        })
-      }
     }
 
     return groupe(assemble(p, MAT_SOLIDE))
@@ -2565,43 +3351,44 @@ const FUJI: Biome = {
   },
 }
 
-/** Dans l'ordre de la course. */
-/*
- * ⚠️ ————— LA FORÊT DE BAMBOUS EST RETIRÉE DE LA COURSE —————
- *
- * Retirée, PAS supprimée : son code entier vit toujours juste au-dessus, et il
- * suffit de remettre `BAMBOUS` dans cette liste pour qu'elle revienne telle
- * qu'elle était. Rien d'autre à toucher.
- *
- * ⚠️ Et il n'est pas mis en COMMENTAIRE, volontairement. Sept cents lignes de
- * texte mort cesseraient d'être compilées : elles ne suivraient plus les
- * changements de l'interface `Biome`, et l'on retrouverait dans six mois du
- * code qui ne compile plus — un biome qu'on croyait « en pause » et qu'il
- * faudrait en fait réécrire. `BIOMES_EN_PAUSE`, juste en dessous, le garde
- * VIVANT : typé, vérifié à chaque build, prêt à revenir.
- *
- * ————— Ce que ce retrait change —————
- *
- * `indexBiome` découpe la course sur `BIOMES.length` : le partage se refait
- * tout seul, en tiers au lieu de quarts. Concrètement :
- *
- *   · la course COMMENCE dans le village en flammes ;
- *   · les 🐦 oiseaux ne se font plus entendre — la bambouseraie était le seul
- *     biome à porter `ambiance: 'oiseaux'` ;
- *   · ses deux radeaux (le plein et celui sur pilotis) ne se croisent plus en
- *     piste. Les trois autres biomes ont les leurs, le tunnel existe toujours.
- */
-export const BIOMES: readonly Biome[] = [/* BAMBOUS, */ VILLAGE, PONT, FUJI]
-
 /**
- * Les biomes ÉCRITS mais hors course.
+ * Dans l'ordre de la course.
  *
- * Ils ne sont tirés par rien — ni `indexBiome`, ni le décor, ni les fabriques.
- * Leur seule raison d'être ici est de rester COMPILÉS : c'est ce qui garantit
- * qu'ils suivront les changements de l'interface `Biome` au lieu de pourrir en
- * silence, et qu'ils reviendront en une ligne le jour où on les rappelle.
+ * ⚠️ ————— LE PREMIER BIOME OUVRE LA COURSE, ET IL EST DONC LE MENU —————
+ *
+ * `BIOMES[0]` n'est pas une fissure dans le découpage, c'est une convention
+ * dont trois choses dépendent, et il ne faut pas le déplacer à la légère :
+ *
+ *  · `indexBiome` partage la course en `BIOMES.length` fractions. Les
+ *    frontières sont donc des FRACTIONS, pas des mètres : rallonger la course
+ *    rééquilibre les quatre parts tout seul.
+ *
+ *  · Hors course, `distance` vaut `-1` et l'ambiance retombe sur ce premier
+ *    biome. Le menu est donc la bambouseraie — et il doit l'être : c'est le
+ *    décor le plus calme des quatre, et l'on y attend.
+ *
+ *  · En course sans fin, le créneau 0 est ce même biome (`ordreSlot`). Les
+ *    trois autres défilent ensuite dans un ordre tiré au sort.
+ *
+ * ————— ⚠️ LE PROPRE BIOME RETIRÉ DE LA COURSE —————
+ *
+ * La bambouseraie 竹 reste entièrement définie dans ce fichier pour être reprise
+ * plus tard, mais elle est retirée de la SEULE liste active ci-dessous. Ne jamais
+ * la supprimer ni la mettre en commentaire : elle reste typée et vérifiable.
+ *
+ * Cette règle vaut pour tout prochain biome mis en pause :
+ *
+ * > **Un biome retiré n'est JAMAIS mis en commentaire.** Il reste dans le
+ * > fichier, typé, vérifié à chaque build. Commenté, il cesse d'être compilé :
+ * > il ne suit plus les changements de l'interface `Biome`, et l'on retrouve
+ * > dans six mois du code qui ne compile plus — un biome qu'on croyait « en
+ * > pause » et qu'il faudrait en fait réécrire.
+ *
+ * Concrètement : on le laisse dans ce fichier, et on le retire de la SEULE
+ * liste qui le fait exister en course — celle-ci. Il n'y a pas de seconde liste
+ * à tenir, et c'est pour ça qu'il n'y en a pas.
  */
-export const BIOMES_EN_PAUSE: readonly Biome[] = [BAMBOUS]
+export const BIOMES: readonly Biome[] = [VILLAGE, PONT, FUJI]
 
 /** L'ambiance à un instant donné : deux biomes et le fondu entre eux. */
 export interface Ambiance {
@@ -2648,19 +3435,47 @@ export function indexBiome(distance: number, length: number): number {
  * On mélange sur les derniers `FONDU` de chaque biome. L'objet renvoyé est
  * TOUJOURS le même : ne pas le stocker, le lire tout de suite.
  */
-export function ambianceA(distance: number, length: number): Ambiance {
+export function ambianceA(
+  distance: number,
+  length: number,
+  /**
+   * ♾️ Quel biome occupe le créneau `k` ?
+   *
+   * Absent, c'est l'ordre naturel de `BIOMES` et le fondu s'arrête au dernier —
+   * une course a une fin. Fourni, les créneaux se suivent SANS FIN et dans
+   * l'ordre qu'on veut : c'est ce qui permet de tirer les décors au sort tout en
+   * gardant les couleurs, la brume et la lumière d'accord avec eux.
+   *
+   * ⚠️ Sans ce paramètre, mélanger les décors aurait fait mentir l'ambiance : on
+   * aurait couru dans la neige sous la lumière orange du village.
+   */
+  ordre?: (k: number) => number
+): Ambiance {
   const n = BIOMES.length
-  const t = length > 0 ? Math.min(0.9999, Math.max(0, distance / length)) : 0
   const part = 1 / n // la part de course d'un biome
-  const i = Math.min(n - 1, Math.floor(t / part))
-
-  // Où en est-on DANS ce biome, de 0 à 1 ?
-  const dedans = (t - i * part) / part
   // Le fondu occupe la fin du biome. `FONDU` est une fraction de la COURSE,
   // ramenée ici à une fraction du biome.
   const seuil = 1 - FONDU / part
-  const suivant = Math.min(n - 1, i + 1)
-  const melange = dedans <= seuil || i === n - 1 ? 0 : (dedans - seuil) / (1 - seuil)
+
+  let i: number
+  let suivant: number
+  let melange: number
+
+  if (ordre) {
+    // ♾️ Les créneaux défilent indéfiniment : pas de dernier, donc pas de cas
+    // particulier — le fondu franchit aussi la couture entre deux cycles.
+    const k = Math.max(0, Math.floor(distance / (length / n)))
+    const dedans = (distance / (length / n)) - k
+    melange = dedans <= seuil ? 0 : (dedans - seuil) / (1 - seuil)
+    i = ordre(k)
+    suivant = ordre(k + 1)
+  } else {
+    const t = length > 0 ? Math.min(0.9999, Math.max(0, distance / length)) : 0
+    i = Math.min(n - 1, Math.floor(t / part))
+    const dedans = (t - i * part) / part
+    suivant = Math.min(n - 1, i + 1)
+    melange = dedans <= seuil || i === n - 1 ? 0 : (dedans - seuil) / (1 - seuil)
+  }
 
   const A = BIOMES[i]
   const B = BIOMES[suivant]

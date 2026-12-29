@@ -11,17 +11,76 @@ import {
   type Fighter,
   type Head,
 } from './roster'
-import { Anim, animerGuerrier } from './anims'
-import { CIBLAGE, EFFETS, PARCHEMINS, TIRAGE, type ParcheminKind } from './parchemin'
-import { cleanName, loadSettings, saveSettings, type Quality, type Settings } from './settings'
+import { Anim, animerGuerrier, vieDeLobby, type Posture } from './anims'
+
+/**
+ * 🎭 Le geste d'attente de chaque guerrier.
+ *
+ * ⚠️ TROIS GESTES, ET LA LISTE EST LUE PAR `id`.
+ *
+ * Trois, pas cinq : au-delà, l'écran de choix devient un changement de danse et
+ * le joueur regarde le spectacle au lieu de choisir un guerrier. Et lue par `id`
+ * plutôt que déduite d'un index — `ROSTER[i % 3]` aurait donné le même geste à
+ * deux personnages voisins dès le premier ajout d'un guerrier, sans qu'on puisse
+ * dire pourquoi.
+ *
+ * ⚠️ ET LES VOISINS DE LA LISTE N'ONT PAS LE MÊME GESTE. C'est la seule contrainte
+ * qui compte réellement : deux guerriers côte à côte qui bâillent ensemble se
+ * lisent comme un seul personnage, quel que soit le nombre de postures.
+ *
+ * Le persona n'y figure pas : `customFighter` change le skin, pas la façon de se
+ * tenir. Il reprend le geste du guerrier dont il porte l'ornement — cornes pour
+ * le poids, oreilles pour la ruse — comme le veut `CUSTOM_STYLE`.
+ */
+const POSTURE_PAR_GUERRIER: Record<string, Posture> = {
+  yasuke: 'scrute', // il cherche un adversaire : le geste d'attente par excellence
+  hana: 'baille', // expressive, elle bâille
+  onimaru: 'respirer', // immobile : respirer suffit
+  tamae: 'scrute', // la ruse, c'est regarder avant de bouger
+  kurokumo: 'respirer', // imposant, et immobile
+}
+import {
+  CIBLAGE,
+  EFFETS,
+  PARCHEMINS,
+  TIRAGE,
+  TIRAGE_INFINI,
+  type ParcheminKind,
+} from './parchemin'
+import {
+  cleanName,
+  NIVEAUX,
+  loadSettings,
+  resoudreQualite,
+  saveSettings,
+  type Quality,
+  type Settings,
+} from './settings'
 import { montant } from './icones'
 import type { LobbyView, SalonInfo } from './net'
 import { COURSE_LENGTH } from './track'
-import { chargerScores, formaterTemps, MAX_SCORES } from './scores'
-import { lireClassement } from './compte'
+import {
+  chargerScores,
+  chargerInfini,
+  meilleuresInfini,
+  formaterTemps,
+  MAX_SCORES,
+} from './scores'
+import { PAYS, drapeau, regionsDe, niveauDe } from './pays'
+import { lireClassement, type LigneClassement } from './compte'
 
 /** Les trois lectures du classement, cf. buildScores. */
 type OngletScore = 'mondial' | 'local' | 'recentes'
+
+/**
+ * Les deux familles de classement, qui ne se comparent PAS entre elles.
+ *
+ * ⚠️ `course` se lit en secondes et le plus petit gagne ; `infini` se lit en
+ * mètres et c'est le plus grand. Les mettre dans un même tableau demanderait de
+ * trier dans deux sens à la fois — d'où deux catégories, choisies avant tout le
+ * reste.
+ */
+type CategorieScore = 'course' | 'infini' | 'dev'
 
 type ScreenName =
   | 'title'
@@ -37,9 +96,14 @@ type ScreenName =
   | 'jouer'
   | 'boutique'
   | 'compte'
+  | 'accueil'
 
 export interface MenuCallbacks {
   onSolo(): void
+  /** 🎓 Le tutoriel : deux temps, la neige puis le pont. */
+  onTuto(): void
+  /** ♾️ La course sans fin : pas de rivaux, pas de ligne d’arrivée. */
+  onInfini(): void
   onOnline(): void
   /** Le joueur a changé de guerrier */
   onFighter(f: Fighter): void
@@ -128,7 +192,35 @@ interface Preview {
  * Les écrans où l'on ARRIVE, par opposition à ceux dans lesquels on descend.
  * Y entrer efface le chemin parcouru : on n'a plus rien derrière soi.
  */
-const RACINES = new Set<ScreenName>(['title', 'salon', 'lobby', 'results', 'status'])
+const RACINES = new Set<ScreenName>(['title', 'salon', 'lobby', 'results', 'status', 'accueil'])
+
+/**
+ * 👋 A-t-on déjà répondu à « première fois ? » sur CET appareil ?
+ *
+ * ⚠️ `localStorage` peut être interdit (navigation privée stricte, cookies
+ * bloqués) : la lecture LÈVE alors une exception, elle ne rend pas `null`. Sans
+ * le `try`, le lancement s'arrêterait net sur cette ligne — musique, contrôles
+ * et tout ce qui suit dans main.ts compris. On répond donc « jamais » : la
+ * question revient à chaque lancement, ce qui est le bon défaut pour une
+ * fenêtre qui oublie tout de toute façon.
+ */
+const CLE_ACCUEIL = 'kurogane-accueilli'
+
+function dejaAccueilli(): boolean {
+  try {
+    return localStorage.getItem(CLE_ACCUEIL) === '1'
+  } catch {
+    return false
+  }
+}
+
+function marquerAccueilli() {
+  try {
+    localStorage.setItem(CLE_ACCUEIL, '1')
+  } catch {
+    // Rien à retenir : on redemandera au prochain lancement.
+  }
+}
 
 export class Menu {
   readonly settings: Settings
@@ -136,10 +228,52 @@ export class Menu {
   private cb: MenuCallbacks
   private screens: Record<ScreenName, HTMLElement>
   private current: ScreenName = 'title'
+  /** 🌀 L'enseigne a-t-elle déjà été peinte ? Elle ne l'est qu'une fois. */
+  private enseigneJouee = false
   private preview: Preview | null = null
+  /**
+   * 🎭 La rotation de l'aperçu, en DEUX morceaux.
+   *
+   * ⚠️ LE BALAYAGE EST BORNÉ, ET C'EST LA CORRECTION D'UN VRAI DÉFAUT.
+   *
+   * C'était une rotation continue à 0,7 rad/s : un tour en neuf secondes. Le
+   * guerrier passait donc une partie du temps **de dos** — et sur un écran où
+   * l'on choisit un personnage, voir sa nuque deux secondes sur neuf n'est pas un
+   * détail, c'est « il n'y a pas de torse ». Le joueur ne pouvait même pas voir ce
+   * qu'il était en train de choisir.
+   *
+   * Le mouvement automatique est donc un BALAYAGE : ±0,42 rad (≈ ±24°) autour de
+   * la face, ce qui suffit à faire vivre la silhouette sans jamais perdre le
+   * buste. Un tour complet reste possible — c'est le geste du doigt, et c'est
+   * le joueur qui le décide, lui qui sait qu'il cherche le dos.
+   *
+   * Les deux mouvements s'additionnent : le balayage ne « reprend » jamais le
+   * dessus d'un coup, on lâche exactement où on voulait le voir.
+   */
   private spin = 0
+  /** La phase du balayage — n'avance que hors geste. */
+  private balayage = 0
+  private tirage = 0
+  /** Le pointeur qui pilote le geste en cours (-1 : aucun). */
+  private pointeur = -1
+  private glisse = false
+  private dernierX = 0
+  /** Les écouteurs sont posés une fois pour toutes sur le canvas. */
+  private branche = false
+  /** L'horloge locale de l'aperçu : la vie s'y joue. */
+  private temps = 0
+  /** Le PROFIL de vie du guerrier affiché — la silhouette, pas le décalage. */
+  private posture: Posture = 'respirer'
+  /**
+   * Le décalage d'horloge par guerrier. Indispensable même quand deux
+   * personnages partagent un profil : sans lui, ils se mettent à bouger ensemble,
+   * et sur un écran de choix cela se lit comme une seule commande.
+   */
+  private phaseVie = 0
   /** La dernière vue du salon reçue — pour savoir qui je suis, si je suis prêt… */
   private view: LobbyView | null = null
+  /** 💬 La salle dont le chat est affiché. Change → le journal repart vierge. */
+  private salleChat = ''
   /** D'où l'on a ouvert l'aide, pour y revenir. null = depuis le titre. */
 /*
    * ————— D'où l'on vient —————
@@ -162,6 +296,12 @@ export class Menu {
    * donne une raison de rejouer. « Local » ne montre que ce qu'on sait déjà.
    */
   private ongletScore: OngletScore = 'mondial'
+  /** La famille de classement affichée. On démarre sur les courses : c'est le mode historique. */
+  private categorieScore: CategorieScore = 'course'
+  /** 🗺️ Le pays qu'on REGARDE sous « Géo » (`''` = tous). */
+  private filtrePays = ''
+  /** 🗺️ La subdivision qu'on y regarde (`''` = tout le pays). */
+  private filtreRegion = ''
   /** Les couleurs achetées (0xrrggbb), ajoutées aux palettes du vestiaire. */
   private couleursAchetees: number[] = []
   private anim = new Anim()
@@ -203,18 +343,39 @@ export class Menu {
     start: document.getElementById('btnStart')!,
     // ————— Résultats —————
     scoresRech: document.getElementById('scoresRech') as HTMLInputElement,
+    scoresPays: document.getElementById('scoresPays') as HTMLSelectElement,
+    scoresRegion: document.getElementById('scoresRegion') as HTMLSelectElement,
+    scoresFiltre: document.getElementById('scoresFiltre')!,
+    selPays: document.getElementById('selPays') as HTMLSelectElement,
+    selRegion: document.getElementById('selRegion') as HTMLSelectElement,
+    champRegion: document.getElementById('champRegion')!,
+    labRegion: document.getElementById('labRegion')!,
     resultsBody: document.getElementById('resultsBody')!,
     replay: document.getElementById('btnReplay')!,
     finTitre: document.getElementById('finTitre')!,
     podium: document.getElementById('podium')!,
+    finAnim: document.getElementById('finAnim')!,
     btnLobby: document.getElementById('btnLobby')!,
     // ————— Boutique —————
     bourseRow: document.getElementById('bourseRow')!,
     bourse: document.getElementById('bourse')!,
     bourseMon: document.getElementById('bourseMon')!,
     bourseHisui: document.getElementById('bourseHisui')!,
-    boutiqueListe: document.getElementById('boutiqueListe')!,
-    boutiqueVide: document.getElementById('boutiqueVide')!,
+boutiqueListe: document.getElementById('boutiqueListe')!,
+      boutiqueVide: document.getElementById('boutiqueVide')!,
+      boutiqueIndispo: document.getElementById('boutiqueIndispo')!,
+      boutiquePossede: document.getElementById('boutiquePossede')!,
+      /*
+       * ⚠️ CE SONT LES `<b>`, PAS LES PAVÉS.
+       *
+       * `bourseMon` est le pavé ; son montant est le premier `<b>` dedans, et son
+       * nom le `<small>` qui suit. Écrire dans le pavé — ce qu'on faisait —
+       * effacerait le nom au passage, et il ne resterait qu'un nombre sans
+       * légende. On pointe donc le montant directement, une fois, à la
+       * construction.
+       */
+      bourseMonVal: document.querySelector<HTMLElement>('#bourseMon b')!,
+      bourseHisuiVal: document.querySelector<HTMLElement>('#bourseHisui b')!,
     // ————— Compte —————
     compteTitre: document.getElementById('compteTitre')!,
     compteDetail: document.getElementById('compteDetail')!,
@@ -249,24 +410,85 @@ export class Menu {
       jouer: document.getElementById('scr-jouer')!,
       boutique: document.getElementById('scr-boutique')!,
       compte: document.getElementById('scr-compte')!,
+      accueil: document.getElementById('scr-accueil')!,
     }
+
+    this.peindre()
+
+    /*
+     * — 👋 L'accueil : « première fois ? » —
+     *
+     * ⚠️ On retient la réponse AVANT d'agir, et quelle qu'elle soit. Retenue
+     * seulement à la fin du tuto, la question reviendrait chez celui qui l'a
+     * quitté en route — alors qu'il a répondu, et qu'il sait où est le TUTO.
+     *
+     * Et elle ne peut pas revenir par un « retour » : le titre est une RACINE,
+     * y arriver efface le chemin parcouru. L'accueil ne reste derrière personne.
+     */
+    document.getElementById('btnNouveauOui')!.addEventListener('click', () => {
+      marquerAccueilli()
+      cb.onTuto()
+    })
+    document.getElementById('btnNouveauNon')!.addEventListener('click', () => {
+      marquerAccueilli()
+      this.showTitle()
+    })
 
     // — Écran-titre —
     document.getElementById('btnJouer')!.addEventListener('click', () => this.ouvrir('jouer'))
 
-    // — Écran « Jouer » : les quatre entrées en piste —
+    // — Écran « Jouer » : les trois modes, et l'entraînement —
     document.getElementById('btnSolo')!.addEventListener('click', () => cb.onSolo())
-    document.getElementById('btnQuickJouer')!.addEventListener('click', () => cb.onQuick())
-    document.getElementById('btnCreateJouer')!.addEventListener('click', () => cb.onCreateSalon())
-    // « Rejoindre » ouvre l'écran des salons : c'est lui qui porte le champ de
-    // code et la liste publique. Créer et partie rapide y figurent aussi — un
-    // doublon assumé, parce qu'on n'a pas envie de revenir en arrière quand on
-    // s'aperçoit qu'aucun salon ne tourne.
-    document.getElementById('btnRejoindre')!.addEventListener('click', () => cb.onOnline())
+    document.getElementById('btnInfini')!.addEventListener('click', () => cb.onInfini())
+    /*
+     * ⚔️ « Course VS.E » n'entre pas en piste : elle OUVRE l'écran « Jouer en
+     * ligne ».
+     *
+     * ⚠️ Il y avait ici trois boutons — partie rapide, créer un salon,
+     * rejoindre — qui doublaient tous les trois ce que cet écran-là propose
+     * déjà, champ de code et liste des salons ouverts en plus. Les garder en
+     * double obligeait à choisir sa porte avant de savoir ce qu'il y avait
+     * derrière : on lançait une partie rapide sans voir qu'un ami tenait un
+     * salon ouvert. Une seule entrée, et tout le reste se lit derrière.
+     */
+    document.getElementById('btnVSE')!.addEventListener('click', () => cb.onOnline())
 
     document.getElementById('btnRoster')!.addEventListener('click', () => this.ouvrir('roster'))
     document.getElementById('btnOptions')!.addEventListener('click', () => this.ouvrir('options'))
     document.getElementById('btnHelp')!.addEventListener('click', () => this.ouvrir('help'))
+
+    /*
+     * ————— 🎮 LES TROIS ONGLETS DE MODES, DANS L'AIDE —————
+     *
+     * Un seul panneau visible à la fois. On garde les trois dans le document
+     * plutôt que de les reconstruire : le texte est écrit à la main dans
+     * `index.html`, où il se relit et se corrige — le sortir en JavaScript
+     * ferait de chaque virgule une chaîne de caractères.
+     */
+    for (const b of document.querySelectorAll<HTMLElement>('#aideModes button')) {
+      b.addEventListener('click', () => this.montrerMode(b.dataset.m ?? 'vse'))
+    }
+
+    /*
+     * ❓ Depuis le menu Jouer : la MÊME aide, mais ouverte sur les modes.
+     *
+     * ⚠️ On ne duplique pas l'écran. Deux aides à tenir à jour finissent
+     * toujours par se contredire, et c'est celle qu'on a oubliée que le joueur
+     * lira. On ouvre donc la seule qui existe, et on la fait défiler jusqu'au
+     * bloc des modes — la question du moment est « lequel je lance ».
+     */
+    /*
+     * 🎓 Le tutoriel. Il quitte les menus tout de suite : ce qu'il a à dire, il
+     * le dit SUR LA PISTE, l'obstacle devant les yeux. Une page d'explications
+     * de plus avant de commencer serait exactement ce qu'il remplace.
+     */
+    document.getElementById('btnTuto')?.addEventListener('click', () => cb.onTuto())
+
+    document.getElementById('btnAideModes')?.addEventListener('click', () => {
+      this.ouvrir('help')
+      this.montrerMode('vse')
+      document.getElementById('aideModesTitre')?.scrollIntoView({ block: 'start' })
+    })
     // 🏆 Le tableau se REBÂTIT à chaque ouverture : on vient souvent d'y ajouter
     // une ligne en finissant une course.
     document.getElementById('btnScores')!.addEventListener('click', () => {
@@ -291,6 +513,69 @@ export class Menu {
         this.buildScores()
       })
     }
+
+    /*
+     * 🗺️ Le filtre de l'onglet « Géo » : où l'on veut REGARDER.
+     *
+     * ⚠️ Sans rapport avec le pays de l'écran Compte, qui dit d'où l'on EST.
+     * Les confondre obligerait à se déclarer japonais pour jeter un œil au
+     * classement japonais.
+     *
+     * Bâti une seule fois : deux cents options recréées à chaque ouverture
+     * feraient ramer l'écran pour rien.
+     */
+    this.el.scoresPays.appendChild(new Option('🌍 Tous les pays', ''))
+    for (const p of PAYS) {
+      this.el.scoresPays.appendChild(new Option(`${drapeau(p.code)}  ${p.nom}`, p.code))
+    }
+    this.el.scoresPays.addEventListener('change', () => {
+      this.filtrePays = this.el.scoresPays.value
+      this.filtreRegion = '' // la subdivision tombe avec son pays
+      this.majFiltreRegion()
+      this.buildScores()
+    })
+    this.el.scoresRegion.addEventListener('change', () => {
+      this.filtreRegion = this.el.scoresRegion.value
+      this.buildScores()
+    })
+
+    for (const b of document.querySelectorAll<HTMLElement>('#scoresCategories button')) {
+      b.addEventListener('click', () => {
+        this.categorieScore = (b.dataset.c ?? 'course') as CategorieScore
+        // La recherche ne suit PAS d'une catégorie à l'autre : on cherchait un
+        // pseudo dans les chronos, le garder pour les distances afficherait un
+        // « aucun résultat » qu'on n'a pas demandé.
+        this.el.scoresRech.value = ''
+        this.buildScores()
+      })
+    }
+
+    /*
+     * ————— 🌍 Le pays et la région —————
+     *
+     * Bâtis UNE FOIS à l'allumage : deux cent cinquante options recréées à
+     * chaque ouverture de l'écran feraient ramer l'ouverture pour rien.
+     */
+    this.el.selPays.appendChild(new Option('— Aucun —', ''))
+    for (const p of PAYS) {
+      this.el.selPays.appendChild(new Option(`${drapeau(p.code)}  ${p.nom}`, p.code))
+    }
+    this.el.selPays.value = this.settings.pays
+    this.majRegions()
+
+    this.el.selPays.addEventListener('change', () => {
+      this.settings.pays = this.el.selPays.value
+      // ⚠️ La région TOMBE avec le pays : garder celle d'avant ferait un
+      // japonais normand. `majRegions` reconstruit la liste, cette ligne
+      // s'assure que l'ancienne valeur ne survit pas au changement.
+      this.settings.region = ''
+      this.majRegions()
+      saveSettings(this.settings)
+    })
+    this.el.selRegion.addEventListener('change', () => {
+      this.settings.region = this.el.selRegion.value
+      saveSettings(this.settings)
+    })
 
     document.getElementById('btnBoutique')!.addEventListener('click', () => cb.onBoutique())
     document.getElementById('btnCompte')!.addEventListener('click', () => this.ouvrir('compte'))
@@ -336,7 +621,7 @@ export class Menu {
     this.buildOptions()
     this.buildSalon()
     this.applyFighter(this.settings.fighter)
-    this.jouerEnseigne()
+    // 🌀 L'enseigne n'est plus lancée ici : cf. showTitle().
   }
 
   get fighter(): Fighter {
@@ -394,8 +679,31 @@ export class Menu {
   /** Ouvre l'accueil « jouer en ligne » et charge la liste des salons. */
   showSalon() {
     this.el.joinCode.value = ''
-    this.el.chatLog.innerHTML = '' // nouveau salon = chat vierge
+    /*
+     * 💬 On OUBLIE la salle plutôt que de vider le journal : c'est `showLobby`
+     * qui décide, et lui seul. Repartir de la liste des salons signifie que la
+     * prochaine entrée sera une entrée neuve — même si le hasard nous ramène
+     * dans la salle qu'on vient de quitter, où la conversation a continué sans
+     * nous.
+     */
+    this.salleChat = ''
+    /*
+     * ⚠️ On retient d'où l'on vient AVANT d'afficher, et on le repose APRÈS.
+     *
+     * `salon` est une RACINE : y entrer efface le chemin, pour qu'un salon
+     * abandonné autrement que par « retour » ne laisse pas une marche fantôme
+     * derrière lui. C'est toujours ce qu'on veut… sauf depuis la tuile
+     * « Course VS.E », qui est une VRAIE descente : on regardait les modes, on
+     * va voir les salons ouverts, et le retour doit ramener aux modes. Renvoyer
+     * à l'écran-titre obligeait à rouvrir « Jouer » pour retrouver sa place.
+     *
+     * On garde donc les deux : l'effacement d'abord, puis la SEULE marche qui
+     * compte. Et seulement depuis « jouer » — toute autre arrivée reste une
+     * racine, sans rien derrière elle.
+     */
+    const depuis = this.current
     this.show('salon')
+    if (depuis === 'jouer') this.pile.push(depuis)
     this.refreshSalons()
   }
 
@@ -420,7 +728,96 @@ export class Menu {
   }
 
   /** (Re)dessine le lobby à partir de la vue serveur. */
+  /**
+   * ⏳ Le décompte AVANT de rejoindre la grille, affiché dans le salon.
+   *
+   * `null` l'efface et rend la main aux boutons. Appelée à chaque image pendant
+   * l'attente : elle doit donc rester bon marché, d'où le garde sur la valeur
+   * déjà affichée — réécrire le même texte soixante fois par seconde ferait
+   * recalculer la mise en page à chaque fois.
+   *
+   * ⚠️ Les boutons se VERROUILLENT pendant ce temps. « Prêt » et « Lancer »
+   * n'ont plus aucun sens une fois la partie lancée, et un clic qui ne fait
+   * rien se lit comme un bouton cassé.
+   */
+  setDepartSalon(secondes: number | null) {
+    if (this.departAffiche === secondes) return
+    this.departAffiche = secondes
+
+    const enAttente = secondes !== null
+    // On n'ÉCRIT que pendant l'attente. En sortie, on laisse le mot en place :
+    // `showLobby` le réécrira au prochain rafraîchissement, et lui seul sait
+    // quoi y mettre (le mode, le nombre de prêts…).
+    if (enAttente) {
+      this.el.lobbyHint.textContent = `⚔️ Départ dans ${secondes}… rejoins la grille !`
+    }
+    this.el.lobbyHint.classList.toggle('compte', enAttente)
+    ;(this.el.ready as HTMLButtonElement).disabled = enAttente
+    ;(this.el.start as HTMLButtonElement).disabled = enAttente
+  }
+
+  /** Le dernier chiffre passé à `setDepartSalon`, pour ne pas réécrire pour rien. */
+  private departAffiche: number | null = null
+
+  /**
+   * 🌍 Reconstruit la liste des régions pour le pays choisi, et masque le champ
+   * quand ce pays n'en détaille aucune.
+   *
+   * On MASQUE plutôt que d'afficher une liste vide : un menu déroulant sans
+   * options se lit comme un bug, alors que son absence ne dit rien de faux — ce
+   * pays n'a simplement pas de subdivision chez nous.
+   */
+  private majRegions() {
+    const regions = regionsDe(this.settings.pays)
+    // Vide UNIQUEMENT quand aucun pays n'est choisi : tout pays connu offre au
+    // moins sa capitale.
+    this.el.champRegion.classList.toggle('hidden', regions.length === 0)
+    this.el.selRegion.replaceChildren()
+    if (regions.length === 0) return
+
+    /*
+     * L'étiquette suit ce que la liste contient VRAIMENT — et il y a désormais
+     * TROIS échelles possibles. Appeler « Région » les cent-un départements
+     * français serait aussi faux que d'appeler « Ville » les provinces belges :
+     * le joueur chercherait la sienne dans un menu qui ne l'a pas.
+     *
+     * Le genre du « — Aucun(e) — » suit le mot : on ne dit pas « aucun région ».
+     */
+    const MOTS = {
+      departement: ['Département', '— Aucun —'],
+      region: ['Région', '— Aucune —'],
+      ville: ['Ville', '— Aucune —'],
+      aucun: ['Région', '— Aucune —'],
+    } as const
+    const [etiquette, vide] = MOTS[niveauDe(this.settings.pays)]
+    this.el.labRegion.textContent = etiquette
+    this.el.selRegion.appendChild(new Option(vide, ''))
+    for (const r of regions) this.el.selRegion.appendChild(new Option(r, r))
+    this.el.selRegion.value = this.settings.region
+  }
+
   showLobby(view: LobbyView) {
+    /*
+     * ————— 💬 UN CHAT PAR SALON, ET RIEN QUE LUI —————
+     *
+     * Le journal se vidait à l'ouverture de la LISTE des salons. Tous les
+     * chemins n'y passent pas : on tombait dans une partie rapide avec, sous
+     * les yeux, la conversation du salon d'avant — des messages adressés à
+     * des gens qui ne sont plus là, dans une salle qui n'est plus la même.
+     *
+     * ⚠️ On compare la SALLE, pas le code. Toutes les parties rapides portent
+     * le code `PUBLIC` : deux salons rapides successifs auraient eu le même
+     * code, et le journal aurait survécu de l'un à l'autre — le cas exact
+     * signalé. `salle` est le `roomId` Colyseus, unique par salle.
+     *
+     * ⚠️ Et c'est bien ICI, dans `showLobby`, qui est rappelée à CHAQUE
+     * rafraîchissement du salon. Vider sans condition effacerait le chat à
+     * chaque fois que quelqu'un se déclare prêt.
+     */
+    if (view.salle !== this.salleChat) {
+      this.salleChat = view.salle
+      this.el.chatLog.replaceChildren()
+    }
     this.view = view
     this.el.lobbyCode.textContent = view.code === 'PUBLIC' ? '' : view.code
     this.show('lobby')
@@ -449,6 +846,17 @@ export class Menu {
     // Le bouton « lancer » : à l'hôte seul, actif dès la moitié prête (≥ 2 joueurs)
     const peutLancer = total >= 2 && prets >= Math.ceil(total / 2)
     this.el.start.classList.toggle('hidden', !view.isHost)
+
+    /*
+     * ⏳ LE DÉCOMPTE A LA PRIORITÉ.
+     *
+     * Une vue du salon peut très bien arriver PENDANT l'attente — il suffit
+     * qu'un joueur s'en aille. Sans ce garde, elle rendrait la main aux boutons
+     * et remplacerait « Départ dans 3… » par le nombre de prêts, alors que la
+     * course est déjà lancée et que plus rien de tout cela n'est vrai.
+     */
+    if (this.departAffiche !== null) return
+
     ;(this.el.start as HTMLButtonElement).disabled = !peutLancer
 
     // Le mot d'ambiance : le MODE (duel à 2, chacun pour soi à 3+) puis le statut
@@ -497,8 +905,74 @@ export class Menu {
     joueurs: { nom: string; temps: number | null; moi: boolean }[]
     canReplay: boolean
     canLobby: boolean
+    /**
+     * ♾️ Comment lire le chiffre. Une course se mesure en secondes, l'infini en
+     * MÈTRES — et là, le plus grand gagne. Le podium ne trie pas lui-même : il
+     * affiche l'ordre qu'on lui donne, si bien qu'inverser le classement se
+     * fait chez l'appelant et que cette fonction n'a qu'à savoir écrire.
+     */
+    format?: (v: number) => string
+    /**
+     * ♾️ Un RELEVÉ à la place du podium.
+     *
+     * ⚠️ Un podium à trois marches suppose trois coureurs. En course sans fin il
+     * n'y en a qu'un : deux marches restaient vides, et un podium creux se lit
+     * comme un abandon — ou pire, comme des adversaires qu'on aurait manqués.
+     *
+     * Quand ce relevé est fourni, le podium disparaît et l'on montre ce qui a
+     * du sens quand on court seul : cette course, son record, et les
+     * précédentes — de quoi voir si l'on progresse.
+     */
+    resume?: { label: string; valeur: string; fort?: boolean }[]
+    /**
+     * 🎓 Une ANIMATION à la place du podium ET du relevé.
+     *
+     * ⚠️ Le tutoriel n'oppose personne : ses deux rivaux du pont donnent le
+     * rythme, ils ne sont pas là pour être battus. Un podium dirait le
+     * contraire — et finir 3ᵉ de son propre tutoriel serait un drôle de
+     * premier souvenir de jeu.
+     */
+    anim?: boolean
   }) {
+    const ecrire = (v: number | null) =>
+      v === null ? 'abandon' : (opts.format ?? ((x: number) => `${x.toFixed(2)} s`))(v)
     this.el.finTitre.innerHTML = opts.titre
+
+    /*
+     * ♾️ Le relevé remplace le podium ET la liste : on rend la main tout de
+     * suite, sans construire des marches qu'on masquerait juste après.
+     *
+     * ⚠️ `toggle` À DEUX ARGUMENTS, ET C'EST VOLONTAIRE : il RETIRE la classe
+     * quand `resume` est absent. Le vrai piège n'est pas « le podium disparaît
+     * en course sans fin » — c'est « il ne revient pas après ». Un simple
+     * `add('hidden')` laisserait l'entraînement suivant avec un écran de fin
+     * vide, et le défaut ne se verrait qu'en enchaînant les deux modes dans cet
+     * ordre : personne ne fait ça en testant une seule chose.
+     *
+     * Si l'on remplace un jour cette ligne, il faut un `remove` en face.
+     */
+    /*
+     * 🎓 Même règle de `toggle` à deux arguments que le podium, et pour la même
+     * raison : l'animation doit DISPARAÎTRE dès la course suivante. Un
+     * `add('hidden')` laisserait « TUTORIEL TERMINÉ » sur l'écran de fin d'un
+     * entraînement ordinaire.
+     */
+    this.el.finAnim.classList.toggle('hidden', !opts.anim)
+    this.el.podium.classList.toggle('hidden', !!opts.resume || !!opts.anim)
+    if (opts.anim) {
+      this.el.resultsBody.replaceChildren()
+      this.el.replay.classList.toggle('hidden', !opts.canReplay)
+      this.el.btnLobby.classList.toggle('hidden', !opts.canLobby)
+      this.show('results')
+      return
+    }
+    if (opts.resume) {
+      this.el.resultsBody.replaceChildren(this.blocResume(opts.resume))
+      this.el.replay.classList.toggle('hidden', !opts.canReplay)
+      this.el.btnLobby.classList.toggle('hidden', !opts.canLobby)
+      this.show('results')
+      return
+    }
 
     // Les trois marches, dans l'ordre du DOM (2 · 1 · 3) et non du classement.
     const rangs = [1, 0, 2]
@@ -512,7 +986,7 @@ export class Menu {
       if (!j) return
       marche.querySelector<HTMLElement>('.pod-nom')!.textContent = j.nom
       marche.querySelector<HTMLElement>('.pod-temps')!.textContent =
-        j.temps === null ? 'abandon' : `${j.temps.toFixed(2)} s`
+        ecrire(j.temps)
     })
 
     // Du 4ᵉ au dernier : la liste, qui existait déjà et n'avait pas à changer.
@@ -530,7 +1004,7 @@ export class Menu {
         nom.textContent = j.nom
         const temps = document.createElement('span')
         temps.className = 'restime'
-        temps.textContent = j.temps === null ? 'abandon' : `${j.temps.toFixed(2)} s`
+        temps.textContent = ecrire(j.temps)
         ligne.append(rang, nom, temps)
         liste.appendChild(ligne)
       })
@@ -571,11 +1045,34 @@ export class Menu {
     if (name === 'roster') this.resizePreview()
   }
 
+  /**
+   * 👋 Le premier écran du lancement : « première fois ? » tant qu'on n'y a
+   * pas répondu sur cet appareil, le titre ensuite.
+   */
+  accueillir() {
+    if (dejaAccueilli()) this.showTitle()
+    else this.show('accueil')
+  }
+
   /** L'écran-titre. `banner` : le mot de la fin de la course précédente. */
   showTitle(banner?: string) {
     this.el.banner.innerHTML = banner ?? ''
     this.el.banner.classList.toggle('hidden', !banner)
     this.show('title')
+    /*
+     * 🌀 L'enseigne se peint au PREMIER affichage du titre — et non plus à la
+     * création du menu.
+     *
+     * ⚠️ Lancée à la création, elle se jouait DERRIÈRE l'accueil, dans un
+     * écran caché : ou bien son minuteur la terminait sans témoin, ou bien le
+     * tap sur « non » — un `pointerdown`, précisément ce qui la saute — la
+     * coupait au passage. Dans les deux cas, l'habitué arrivait sur un titre
+     * déjà peint sans avoir vu passer le pinceau.
+     */
+    if (!this.enseigneJouee) {
+      this.enseigneJouee = true
+      this.jouerEnseigne()
+    }
   }
 
   /**
@@ -733,15 +1230,43 @@ export class Menu {
 
   // ————— La boutique —————
 
-  /**
-   * Affiche la bourse partout où elle se montre : le bouton de l'écran-titre et
-   * l'en-tête de la boutique. `null` = on n'a pas joint le serveur ; on cache
-   * alors la ligne plutôt que d'afficher un faux zéro.
-   */
-  setBourse(mon: number | null, hisui: number | null) {
+/**
+ * Affiche la bourse partout où elle se montre : le bouton de l'écran-titre et
+ * l'en-tête de la boutique.
+ *
+ * `null` = pas de profil : serveur injoignable, OU base des comptes en panne
+ * alors que les courses, elles, tournent. Deux choses à ne PAS faire :
+ * · afficher 0 — un joueur qui a 300 mon et lit « 0 » croit qu'on l'a volé ;
+ * · cacher le bouton — c'est ce qu'on faisait, et la boutique a disparu pour
+ *   tout le monde le jour où la base est tombée. On la croyait retirée du jeu.
+ *
+ * ⚠️ ET LE MOT EST « INDISPONIBLE », PLUS « FERMÉE ».
+ *
+ * « Fermée » disait la même chose qu'un rayon volontairement vide — c'est-à-dire
+ * que le jeu avait décidé de ne rien vendre. C'est faux, et le joueur ne peut
+ * pas le deviner : tout le catalogue est sur le serveur. Le même mot que
+ * l'écran de la boutique et que le classement, parce qu'un joueur qui lit
+ * « fermée » au titre puis « indisponible » dedans ne sait plus lequel croire.
+ */
+setBourse(mon: number | null, hisui: number | null) {
     const dispo = mon !== null && hisui !== null
-    this.el.bourseRow.classList.toggle('hidden', !dispo)
-    if (!dispo) return
+    this.el.bourseRow.classList.toggle('ferme', !dispo)
+    /*
+     * ⚠️ ON REMPLIT LE `<b>`, JAMAIS LE PAVÉ.
+     *
+     * Le pavé contient maintenant deux blocs : le montant et le nom de la
+     * monnaie (cf. `.bourse-grande span b / small`). Écrire dedans par
+     * `replaceChildren` — ce qu'on faisait — aurait effacé le nom : il ne
+     * restait qu'un nombre, sans légende, dans une couleur qu'il faut apprendre.
+     */
+    if (!dispo) {
+      this.el.bourse.textContent = 'Indisponible'
+      // L'en-tête de la boutique perd ses soldes aussi : un chiffre d'avant la
+      // panne, resté affiché, mentirait autant qu'un zéro.
+      this.el.bourseMonVal.textContent = '—'
+      this.el.bourseHisuiVal.textContent = '—'
+      return
+    }
 
     // Le bouton du titre : les deux monnaies côte à côte, en petit
     this.el.bourse.replaceChildren(
@@ -750,15 +1275,49 @@ export class Menu {
       montant(hisui, 'hisui', 15)
     )
     // L'en-tête de la boutique : une monnaie par pavé, en plus gros
-    this.el.bourseMon.replaceChildren(montant(mon, 'mon', 20))
-    this.el.bourseHisui.replaceChildren(montant(hisui, 'hisui', 20))
+    this.el.bourseMonVal.replaceChildren(montant(mon, 'mon', 22))
+    this.el.bourseHisuiVal.replaceChildren(montant(hisui, 'hisui', 22))
   }
 
-  /** Remplit la boutique. `articles` vient du serveur — lui seul dit les prix. */
-  setBoutique(articles: ArticleVu[]) {
+/**
+ * Remplit la boutique. `articles` vient du serveur — lui seul dit les prix.
+ *
+ * ⚠️ `null` = INDISPONIBLE, `[]` = RAYON VIDE. Deux messages, deux causes.
+ *
+ * Un seul message pour les deux était le défaut : hors-ligne et serveur éteint
+ * affichaient « La boutique est fermée pour l'instant », comme si le jeu avait
+ * décidé de ne rien vendre. Le joueur ne peut pas deviner que tout le
+ * catalogue existe, et il ne songera pas d'y revenir. Le classement faisait
+ * depuis le début la distinction que la boutique ne faisait pas — même règle,
+ * mêmeraison, une seule version désormais.
+ */
+setBoutique(articles: ArticleVu[] | null) {
     const liste = this.el.boutiqueListe
     liste.replaceChildren()
-    this.el.boutiqueVide.classList.toggle('hidden', articles.length > 0)
+    this.el.boutiqueIndispo.classList.toggle('hidden', articles !== null)
+    this.el.boutiqueVide.classList.toggle('hidden', articles === null || articles.length > 0)
+    if (!articles) {
+      this.el.boutiquePossede.hidden = true
+      return
+    }
+
+    /*
+     * ⚠️ « TU POSSÈDES X SUR Y », PARCE QUE C'EST LA PREMIÈRE QUESTION.
+     *
+     * Dans une boutique, le premier chiffre que le joueur cherche n'est pas le
+     * prix du premier article : c'est ce qu'il a DÉJÀ. Sans cette ligne, il
+     * faut faire défiler toute la liste pour compter les « Acquis » — et il y en
+     * a dix, ce n'est pas long, mais c'est une corvée qui n'apporte rien.
+     *
+     * ⚠️ Le compte vient du CATALOGUE, pas d'un second appel : c'est le même
+     * tableau que la liste, donc il ne peut pas la contredire. Une seconde
+     * requête ouvrirait la fenêtre où l'un dit 3 et l'autre 4.
+     */
+    const Acquises = articles.filter((a) => a.possede)
+    this.el.boutiquePossede.hidden = Acquises.length === 0
+    this.el.boutiquePossede.textContent = Acquises.length
+      ? `Tu possèdes ${ Acquises.length } article${ Acquises.length > 1 ? 's' : '' } sur ${articles.length}.`
+      : ''
 
     for (const a of articles) {
       const carte = document.createElement('div')
@@ -774,8 +1333,21 @@ export class Menu {
       // textContent : le nom vient de la base, on ne fabrique jamais de HTML avec
       nom.textContent = a.nom
       const prix = document.createElement('small')
+      /*
+       * ⚠️ UN ARTICLE SANS PRIX N'EST PAS UN ARTICLE GRATUIT.
+       *
+       * Le `?? 0` affichait « 0 Jade » pour une ligne dont les deux prix sont
+       * nuls — c'est-à-dire exactement le cas que le serveur refuse d'acheter
+       * ('indisponible'). Le bouton restait actif : on proposait donc un achat
+       * impossible, à un prix qui n'existait pas. Les deux cas sont rare, mais
+       * afficher un prix qu'on ne peut pas payer ment sur le seul chiffre que
+       * le joueur connaît : le prix.
+       */
+      const achetable = a.prix_mon !== null || a.prix_hisui !== null
       if (a.possede) {
         prix.textContent = 'Acquis'
+      } else if (!achetable) {
+        prix.textContent = 'Indisponible'
       } else if (a.prix_mon !== null) {
         prix.appendChild(montant(a.prix_mon, 'mon', 14))
       } else {
@@ -785,9 +1357,9 @@ export class Menu {
 
       const bouton = document.createElement('button')
       bouton.className = 'ghost'
-      bouton.textContent = a.possede ? '✓' : 'Acheter'
-      bouton.disabled = a.possede
-      if (!a.possede) bouton.addEventListener('click', () => this.cb.onAcheter(a.code))
+      bouton.textContent = a.possede ? '✓' : achetable ? 'Acheter' : '—'
+      bouton.disabled = a.possede || !achetable
+      if (achetable && !a.possede) bouton.addEventListener('click', () => this.cb.onAcheter(a.code))
 
       carte.append(pastille, lignes, bouton)
       liste.appendChild(carte)
@@ -812,8 +1384,25 @@ export class Menu {
     email: string | null
     googleDispo: boolean
     connecte: boolean
+    /**
+     * 🩺 Les comptes sont-ils UTILISABLES ? (le serveur répond, mais sa base est
+     * morte — cf. `saine` sur `/sante`).
+     *
+     * ⚠️ C'est un cas distinct de « hors ligne », et il était invisible.
+     *
+     * Le serveur répond 200 à tout, `/sante` compris : le joueur voyait donc le
+     * formulaire email et le bouton Google, il tapait son mot de passe, et ça
+     * échouait — sans qu'aucun mot ne dise pourquoi. Le serveur, lui,
+     * envoyait la raison dans la réponse ; le client ne la lisait pas.
+     *
+     * On ne montre donc AUCUNE voie de connexion quand les comptes sont morts :
+     * un bouton qui répond et qui échoue est pire que pas de bouton, parce
+     * qu'il fait perdre du temps au joueur ET fait douter du jeu.
+     */
+    comptesCasses: boolean
+    raison: string
   }) {
-    const { anonyme, email, googleDispo, connecte } = opts
+    const { anonyme, email, googleDispo, connecte, comptesCasses, raison } = opts
     const formulaire = [
       this.el.mailCompte.parentElement!,
       this.el.mdpCompte.parentElement!,
@@ -833,6 +1422,33 @@ export class Menu {
       this.el.btnGoogle.classList.add('hidden')
       this.el.compteOu.classList.add('hidden')
       this.el.btnDeconnexion.classList.add('hidden')
+      this.el.compteAide.classList.add('hidden')
+      montrer(formulaire, false)
+      return
+    }
+
+    if (comptesCasses) {
+      /*
+       * 🩺 LE SERVEUR RÉPOND, MAIS LA BASE EST MORTE.
+       *
+       * C'est le cas le plus trompeur des trois : tout semble disponible, et rien
+       * ne marche. La boutique dit « indisponible », le classement dit
+       * « indisponible » — mais le formulaire de connexion, lui, restait là, à
+       * inviter le joueur à essayer.
+       *
+       * On ne masque pas le jeu pour autant : on joue très bien sans compte. On
+       * retire seulement les DEUX boutons de connexion, et on nomme la panne —
+       * avec la raison du serveur quand il en donne une, parce qu'elle est
+       * toujours plus juste que celle qu'on inventerait.
+       */
+      this.el.compteTitre.textContent = 'Comptes indisponibles'
+      this.el.compteDetail.textContent = raison
+        ? `Le serveur ne peut pas lire la base : ${raison}.`
+        : "Le serveur ne peut pas lire la base de comptes. Tu joues normalement, mais l'inscription est impossible pour l'instant."
+      this.el.compteAlerte.classList.add('hidden')
+      this.el.btnGoogle.classList.add('hidden')
+      this.el.compteOu.classList.add('hidden')
+      this.el.btnDeconnexion.classList.toggle('hidden', anonyme)
       this.el.compteAide.classList.add('hidden')
       montrer(formulaire, false)
       return
@@ -983,9 +1599,18 @@ export class Menu {
     temps: string
     premier?: boolean
     moi?: boolean
+    /**
+     * 🔴 TON record à toi, hissé en tête de « Récentes ».
+     *
+     * Distinct de `premier`, qui dore la première ligne d'un CLASSEMENT. Ici il
+     * n'y a personne à battre : c'est ta meilleure course parmi les tiennes, et
+     * elle se lit en vermillon pour qu'on la retrouve sans chercher.
+     */
+    record?: boolean
   }) {
     const ligne = document.createElement('div')
-    ligne.className = 'score' + (o.premier ? ' premier' : '') + (o.moi ? ' moi' : '')
+    ligne.className =
+      'score' + (o.premier ? ' premier' : '') + (o.moi ? ' moi' : '') + (o.record ? ' record' : '')
 
     const rang = document.createElement('span')
     rang.className = 'scorerang'
@@ -1011,6 +1636,104 @@ export class Menu {
     return ligne
   }
 
+  /**
+   * ♾️ Le relevé de fin : une ligne par chiffre, libellé à gauche, valeur à
+   * droite. Volontairement plat — il n'y a rien à classer ici, juste à comparer.
+   */
+  private blocResume(lignes: { label: string; valeur: string; fort?: boolean }[]) {
+    const bloc = document.createElement('div')
+    bloc.className = 'resume'
+    for (const l of lignes) {
+      const ligne = document.createElement('div')
+      ligne.className = `resumeligne${l.fort ? ' fort' : ''}`
+      const nom = document.createElement('span')
+      nom.textContent = l.label
+      const val = document.createElement('b')
+      val.textContent = l.valeur
+      ligne.append(nom, val)
+      bloc.appendChild(ligne)
+    }
+    return bloc
+  }
+
+  /**
+   * ————— 🖼️ LES BOUTONS PEINTS —————
+   *
+   * Quatre images dessinées à la main remplacent quatre boutons : la pause
+   * (休憩), Jouer (遊ぶ), la course sans fin (無限) et le Compte (戦士).
+   *
+   * ⚠️ L'IMAGE EST CHARGÉE AVANT D'ÊTRE POSÉE, et c'est tout l'intérêt de
+   * passer par du JavaScript plutôt qu'un `background-image` en CSS. Un
+   * fichier absent, mal nommé ou pas encore déployé laisserait alors un bouton
+   * SANS FOND ET SANS TEXTE — donc invisible, et l'on ne pourrait plus ni
+   * jouer ni reprendre une partie en pause. Ici, tant que le fichier ne
+   * répond pas, le bouton garde exactement l'apparence qu'il avait.
+   *
+   * ⚠️ Chemin RELATIF (`ui/…`), pas absolu : le jeu doit pouvoir vivre dans un
+   * sous-dossier. Un `/ui/…` chercherait à la racine du domaine.
+   */
+  private peindre() {
+    /*
+     * ⚠️ UN SEUL, et il faut que la table le dise.
+     *
+     * Il y en a eu quatre. Les trois autres dessins ont été abandonnés, et
+     * leurs fichiers retirés. Les laisser ici ne « ne ferait rien » : chaque
+     * entrée déclenche une requête, donc trois 404 à chaque ouverture du jeu —
+     * du bruit dans la console de quiconque cherchera un vrai problème.
+     */
+    const ART: Record<string, string> = {
+      btnPause: 'pause',
+    }
+    for (const [id, nom] of Object.entries(ART)) {
+      const b = document.getElementById(id)
+      if (!b) continue
+      /*
+       * ⚠️ L'ADRESSE EST RENDUE ABSOLUE AVANT D'ENTRER DANS LA VARIABLE CSS.
+       *
+       * Un `url()` relatif glissé dans une propriété personnalisée n'est pas
+       * résolu là où on l'écrit, mais là où la variable est UTILISÉE : dans la
+       * feuille de style. En dev, Vite l'injecte dans la page et tout va bien ;
+       * en production elle vit dans `/assets/`, et `ui/pause.png` y devenait
+       * `/assets/ui/pause.png` — un 404.
+       *
+       * Mesuré sur kurogane-alpha.vercel.app : `Image()` chargeait le bon
+       * fichier (200), la classe `peint` était donc posée, `font-size: 0`
+       * effaçait le ⏸… et le fond pointait sur le 404. Un bouton INVISIBLE qui
+       * répondait quand même — exactement ce que voyaient les autres appareils.
+       * La garantie du commentaire ci-dessus (« chargée avant d'être posée »)
+       * ne valait rien tant que le script et la feuille ne demandaient pas la
+       * même adresse.
+       *
+       * Résolue contre `document.baseURI`, elle reste relative à la PAGE : le
+       * jeu peut toujours vivre dans un sous-dossier.
+       */
+      const src = new URL(`ui/${nom}.png`, document.baseURI).href
+      const img = new Image()
+      img.onload = () => {
+        b.style.setProperty('--art', `url("${src}")`)
+        b.classList.add('peint')
+      }
+      img.src = src
+    }
+  }
+
+  /**
+   * 🎮 Montre le mode demandé dans l'aide, et lui seul.
+   *
+   * Les trois panneaux vivent côte à côte dans `index.html` ; on n'en laisse
+   * qu'un visible. Le même mot (`data-m`) désigne l'onglet et son panneau :
+   * ajouter un mode, c'est ajouter deux blocs qui portent le même nom, sans
+   * toucher à ce code.
+   */
+  private montrerMode(quel: string) {
+    for (const b of document.querySelectorAll<HTMLElement>('#aideModes button')) {
+      b.classList.toggle('on', b.dataset.m === quel)
+    }
+    for (const p of document.querySelectorAll<HTMLElement>('.aidemode')) {
+      p.classList.toggle('hidden', p.dataset.m !== quel)
+    }
+  }
+
   /** Le podium se lit d'un coup d'œil ; au-delà, le chiffre suffit. */
   private medaille(i: number) {
     return ['🥇', '🥈', '🥉'][i] ?? String(i + 1)
@@ -1020,6 +1743,71 @@ export class Menu {
     const hote = document.getElementById('scoresBody')
     const lead = document.getElementById('scoresLead')
     if (!hote || !lead) return
+
+    for (const b of document.querySelectorAll<HTMLElement>('#scoresCategories button')) {
+      b.classList.toggle('on', b.dataset.c === this.categorieScore)
+    }
+    const infini = this.categorieScore === 'infini'
+    const dev = this.categorieScore === 'dev'
+
+    // 🚧 Le mode à venir n'a ni onglets, ni recherche : il n'a rien à montrer.
+    // On ne laisse pas des commandes qui ne commandent rien.
+    document.getElementById('scoresOnglets')?.classList.toggle('hidden', dev)
+
+    /*
+     * 🔎 LA RECHERCHE DISPARAÎT SOUS « RÉCENTES ».
+     *
+     * Elle sert à retrouver QUELQU'UN dans une longue liste. Mais « Récentes »
+     * ne contient que TES propres courses : le seul pseudo qu'on puisse y
+     * trouver est le sien. Au mieux le champ ne fait rien, au pire une lettre
+     * de trop vide l'écran et l'on croit avoir perdu ses scores.
+     *
+     * ⚠️ On efface aussi ce qui était tapé. Masquer un filtre encore actif
+     * cacherait la CAUSE d'une liste incomplète tout en la laissant agir —
+     * le pire des deux mondes, car il ne resterait plus rien à l'écran pour
+     * expliquer le trou.
+     */
+    const cherchable = !dev && this.ongletScore !== 'recentes'
+    if (!cherchable) this.el.scoresRech.value = ''
+    this.el.scoresRech.parentElement?.classList.toggle('hidden', !cherchable)
+
+    /*
+     * 🗺️ Le filtre n'apparaît QUE sous « Géo », et c'est tout le sens de cet
+     * onglet : « Mondial » montre les meilleurs de partout, « Géo » ceux d'un
+     * endroit qu'on choisit. Le laisser sous les trois ferait trois fois la même
+     * chose, et l'on ne saurait plus à quoi sert lequel.
+     */
+    const geo = !dev && this.ongletScore === 'local'
+    this.el.scoresFiltre.classList.toggle('hidden', !geo)
+    if (geo) this.majFiltreRegion()
+
+    const titre = document.querySelector<HTMLElement>('#scr-scores h2')
+    if (titre) {
+      titre.textContent = dev
+        ? 'Bientôt'
+        : infini
+          ? 'Plus longues courses'
+          : 'Meilleurs temps'
+    }
+
+    if (dev) {
+      hote.replaceChildren()
+      lead.textContent =
+        "🚧 Un troisième mode est en chantier. Sa place est déjà là — on préfère l'annoncer que de te laisser croire que tu as fait le tour."
+      return
+    }
+
+    if (infini) {
+      // ⚠️ Les trois onglets sont là AUSSI en Infinity, comme demandé. Mais
+      // « Mondial » n'existe pas encore pour ce mode : le serveur ne stocke que
+      // des chronos. `buildScoresInfini` le dit franchement plutôt que d'afficher
+      // une liste vide qu'on prendrait pour une panne.
+      for (const b of document.querySelectorAll<HTMLElement>('#scoresOnglets button')) {
+        b.classList.toggle('on', b.dataset.t === this.ongletScore)
+      }
+      this.buildScoresInfini(hote, lead)
+      return
+    }
 
     // L'onglet actif se marque tout de suite, avant même que le serveur réponde :
     // sur un réseau lent, un onglet qui ne réagit pas au doigt donne l'impression
@@ -1064,9 +1852,134 @@ export class Menu {
     lead.textContent = `Aucun guerrier ne répond à « ${q} » dans ce classement.`
   }
 
+  /** Le nom précédé de son drapeau — tel quel si le coureur n'en a pas. */
+  private avecDrapeau(nom: string, pays?: string): string {
+    const d = drapeau(pays ?? '')
+    return d ? `${d} ${nom}` : nom
+  }
+
+  /**
+   * 🗺️ Remplit le second menu du filtre d'après le pays regardé.
+   *
+   * Il DISPARAÎT quand aucun pays n'est choisi : proposer des départements sans
+   * savoir de quel pays n'aurait aucun sens, et un menu vide se lit comme un bug.
+   */
+  private majFiltreRegion() {
+    const liste = regionsDe(this.filtrePays)
+    this.el.scoresRegion.classList.toggle('hidden', liste.length === 0)
+    this.el.scoresRegion.replaceChildren()
+    if (liste.length === 0) return
+    const MOTS = {
+      departement: 'Tous les départements',
+      region: 'Toutes les régions',
+      ville: 'Toutes les villes',
+      aucun: 'Partout',
+    } as const
+    this.el.scoresRegion.appendChild(new Option(MOTS[niveauDe(this.filtrePays)], ''))
+    for (const r of liste) this.el.scoresRegion.appendChild(new Option(r, r))
+    this.el.scoresRegion.value = this.filtreRegion
+  }
+
+  /**
+   * 🗺️ Le filtre s'applique-t-il à cette ligne ? Vrai partout SAUF sous « Géo ».
+   *
+   * ⚠️ UNE LIGNE SANS PAYS EST ÉCARTÉE dès qu'on filtre. Les temps enregistrés
+   * avant que le pays existe n'en ont pas : les montrer sous « France » serait
+   * leur inventer une origine, et le classement mentirait.
+   */
+  private dansLeFiltre(s: { pays?: string; region?: string }): boolean {
+    if (this.ongletScore !== 'local') return true
+    if (this.filtrePays && s.pays !== this.filtrePays) return false
+    if (this.filtreRegion && s.region !== this.filtreRegion) return false
+    return true
+  }
+
+  /**
+   * ————— ♾️ Les plus longues courses sans fin —————
+   *
+   * Gardées sur l'appareil, comme les chronos locaux. Il n'y a pas de mondial
+   * ici : le serveur ne stocke que des temps, et un classement de distances
+   * demanderait qu'il apprenne un second mode de calcul — ainsi qu'une défense
+   * contre les distances trafiquées, puisque c'est le CLIENT qui les compte.
+   */
+  private buildScoresInfini(hote: HTMLElement, lead: HTMLElement) {
+    // ⚠️ « Mondial » n'existe pas pour ce mode : le serveur ne stocke que des
+    // chronos. On le DIT, plutôt que d'afficher un vide qu'on prendrait pour
+    // une panne de réseau.
+    if (this.ongletScore === 'mondial') {
+      hote.replaceChildren()
+      lead.textContent =
+        "🌍 Pas encore de classement mondial pour la course sans fin — le serveur ne garde que les chronos. Tes distances sont dans « Local » et « Récentes »."
+      return
+    }
+
+    // 🕓 « Récentes » = TES courses, dans l'ordre du journal ; « Local » = les
+    // meilleures. Deux questions différentes sur les mêmes données.
+    const recentes = this.ongletScore === 'recentes'
+    /*
+     * 🕓 « Récentes » = TES courses, dans l'ordre du journal — MAIS ton record
+     * hissé en tête.
+     *
+     * ⚠️ Une chronologie pure enterre le record dès qu'on rejoue : après dix
+     * parties moyennes, la meilleure est hors de l'écran et l'on ne sait plus ce
+     * qu'on avait fait. On la remonte donc, et on la marque en rouge — le reste
+     * garde son ordre, du plus frais au plus vieux.
+     */
+    const journal = recentes ? chargerInfini() : meilleuresInfini()
+    const record = recentes
+      ? journal.reduce<(typeof journal)[number] | null>(
+          (m, s) => (!m || s.metres > m.metres ? s : m),
+          null
+        )
+      : null
+    const tous = record ? [record, ...journal.filter((s) => s !== record)] : journal
+    const q = this.requeteScore
+    // ⚠️ Le rang d'origine est conservé, comme partout ailleurs : filtrer puis
+    // renuméroter donnerait la médaille d'or au 5ᵉ dès qu'il cherche son nom.
+    const scores = tous
+      .map((s, rang) => ({ s, rang }))
+      .filter(({ s }) => this.correspond(s.nom, q))
+
+    hote.replaceChildren()
+    if (tous.length === 0) {
+      lead.textContent =
+        'Aucune course sans fin pour l\'instant. Cours jusqu\'aux flammes une fois et ta distance s\'inscrira ici.'
+      return
+    }
+    if (scores.length === 0) {
+      this.videRecherche(lead, this.el.scoresRech.value.trim())
+      return
+    }
+    lead.textContent = q
+      ? `${scores.length} course${scores.length > 1 ? 's' : ''} sur ${tous.length} correspond${scores.length > 1 ? 'ent' : ''} à « ${this.el.scoresRech.value.trim()} ».`
+      : recentes
+        ? 'Tes dernières courses sans fin — ton record en tête, en rouge.'
+        : `Tes ${MAX_SCORES} plus longues courses sans fin, gardées sur cet appareil.`
+
+    scores.forEach(({ s, rang }) => {
+      const f = fighterById(s.fighter)
+      const quand = s.date ? ` · ${new Date(s.date).toLocaleDateString('fr-FR')}` : ''
+      const dr = drapeau(s.pays ?? '')
+      const estRecord = recentes && s === record
+      hote.append(
+        this.ligneScore({
+          // En « Récentes », le chiffre du tableau ne classe rien : c'est une
+          // chronologie. Seul le record porte une marque — le trophée.
+          rang: recentes ? (estRecord ? '🏆' : `${rang}`) : this.medaille(rang),
+          jp: f.jp,
+          nom: dr ? `${dr} ${s.nom}` : s.nom,
+          detail: `${f.name} · ♾️ sans fin${quand}`,
+          temps: `${s.metres} m`,
+          premier: !recentes && rang === 0,
+          record: estRecord,
+        })
+      )
+    })
+  }
+
   /** 📱 L'appareil : les temps solo comme en ligne, gardés ici et nulle part ailleurs. */
   private buildScoresLocal(hote: HTMLElement, lead: HTMLElement) {
-    const tous = chargerScores(COURSE_LENGTH)
+    const tous = chargerScores(COURSE_LENGTH).filter((s) => this.dansLeFiltre(s))
     const q = this.requeteScore
     /*
      * ⚠️ ON GARDE LE RANG D'ORIGINE. Filtrer puis numéroter la liste réduite
@@ -1103,11 +2016,15 @@ export class Menu {
             ? `🏋️ ${s.rivaux} ${s.rivaux > 1 ? 'rivaux' : 'rival'}`
             : '🏋️ en solitaire'
       const quand = s.date ? ` · ${new Date(s.date).toLocaleDateString('fr-FR')}` : ''
+      // 🌍 Le drapeau précède le nom. Vide si aucun pays n'était choisi ce
+      // jour-là — d'où l'espace conditionnel, sinon toutes les vieilles lignes
+      // seraient décalées d'un cran pour rien.
+      const dr = drapeau(s.pays ?? '')
       hote.append(
         this.ligneScore({
           rang: this.medaille(rang),
           jp: f.jp,
-          nom: s.nom,
+          nom: dr ? `${dr} ${s.nom}` : s.nom,
           detail: `${f.name} · ${quoi}${quand}`,
           temps: formaterTemps(s.temps),
           premier: rang === 0,
@@ -1148,10 +2065,26 @@ export class Menu {
      * 🔎 Le filtre, en gardant le rang d'origine — voir `buildScoresLocal` : un
      * classement mondial qui renumérote ce qu'il montre ne dit plus rien.
      */
+    /*
+     * 🕓 Comme pour la course sans fin : en « Récentes », ton MEILLEUR temps
+     * remonte en tête, en rouge. Une chronologie pure l'enterre dès qu'on
+     * rejoue, et l'on ne sait plus ce qu'on avait fait.
+     */
+    const record =
+      onglet === 'recentes'
+        ? lignes.reduce<LigneClassement | null>(
+            (m, l) => (!m || l.temps_ms < m.temps_ms ? l : m),
+            null
+          )
+        : null
+    const ordonnees = record ? [record, ...lignes.filter((l) => l !== record)] : lignes
+
     const q = this.requeteScore
-    const vues = lignes
+    const vues = ordonnees
       .map((l, i) => ({ l, i }))
-      .filter(({ l }) => this.correspond(l.pseudo || 'Guerrier anonyme', q))
+      // 🌍 Le filtre géographique s'applique AUSSI ici : « les meilleurs du
+      // Japon » se lit dans le mondial, pas ailleurs.
+      .filter((x) => this.correspond(x.l.pseudo || 'Guerrier anonyme', q) && this.dansLeFiltre(x.l))
 
     if (vues.length === 0) {
       this.videRecherche(lead, this.el.scoresRech.value.trim())
@@ -1162,7 +2095,7 @@ export class Menu {
       ? `${vues.length} guerrier${vues.length > 1 ? 's' : ''} sur ${lignes.length} répond${vues.length > 1 ? 'ent' : ''} à « ${this.el.scoresRech.value.trim()} ».`
       : onglet === 'mondial'
         ? `Le meilleur temps de chaque guerrier sur les ${COURSE_LENGTH} m. Seules les courses en ligne comptent : ce sont les seules dont le serveur chronomètre lui-même.`
-        : 'Tes dernières courses en ligne, la plus fraîche en tête.'
+        : 'Tes dernières courses en ligne — ton meilleur temps en tête, en rouge.'
 
     vues.forEach(({ l, i }) => {
       const f = fighterById(l.fighter)
@@ -1172,12 +2105,22 @@ export class Menu {
         this.ligneScore({
           // En « récentes », le rang du tableau n'a pas de sens : ce n'est pas un
           // classement mais une chronologie. On y montre la place à l'arrivée.
-          rang: onglet === 'mondial' ? this.medaille(i) : `${l.rang}ᵉ`,
+          rang:
+            onglet === 'mondial'
+              ? this.medaille(i)
+              : l === record
+                ? '🏆' // 🕓 ton meilleur temps, hissé en tête
+                : `${l.rang}ᵉ`,
           jp: f.jp,
-          nom: l.pseudo || 'Guerrier anonyme',
-          detail: `${f.name} · ${place} · ${quand}`,
+          // 🌍 Le drapeau précède le nom, comme en local. Vide si le coureur ne
+          // s'est déclaré de nulle part — pas de carré vide à la place.
+          nom: this.avecDrapeau(l.pseudo || 'Guerrier anonyme', l.pays),
+          // Et sa subdivision suit son guerrier : c'est elle qu'on cherche quand
+          // on regarde « les meilleurs du Finistère ».
+          detail: `${f.name}${l.region ? ` · ${l.region}` : ''} · ${place} · ${quand}`,
           temps: formaterTemps(l.temps_ms / 1000),
           premier: onglet === 'mondial' && i === 0,
+          record: l === record,
           moi: l.moi,
         })
       )
@@ -1216,10 +2159,40 @@ export class Menu {
         const ou = document.createElement('span')
         ou.className = 'sortcible'
         ou.textContent = CIBLAGE[p.cible]
+
+        /*
+         * ————— ♾️ CE QUI NE TOMBE PAS EN COURSE SANS FIN —————
+         *
+         * Cinq des dix n'y apparaissent jamais : `TIRAGE_INFINI` est une table
+         * restreinte. L'aide annonçait « les dix parchemins » sans le dire, et
+         * un joueur pouvait attendre toute une course un rouleau qui ne pouvait
+         * pas venir.
+         *
+         * ⚠️ La pastille se déduit de la TABLE, jamais d'une liste recopiée.
+         * Retirer un sort du tirage le marquerait ici tout seul ; une copie,
+         * elle, mentirait au premier changement — et ce sont les fiches de
+         * règles fausses que les joueurs retiennent le mieux.
+         */
+        /*
+         * ⚠️ Les `' '` ne sont pas décoratifs : ce sont les seuls POINTS DE
+         * COUPURE de la ligne.
+         *
+         * Les pastilles sont en `white-space: nowrap`, et deux éléments collés
+         * sans espace ne peuvent pas passer à la ligne entre eux. Sur un
+         * téléphone étroit, « Kusarigama » suivi de ses DEUX étiquettes
+         * débordait de la carte, la seconde coupée en plein mot.
+         */
+        corps.append(nom, ' ', ou)
+        if (!TIRAGE_INFINI.includes(k)) {
+          const hors = document.createElement('span')
+          hors.className = 'sortcible horsinfini'
+          hors.textContent = 'pas en Infinity'
+          corps.append(' ', hors)
+        }
         const quoi = document.createElement('p')
         quoi.textContent = EFFETS[k]
 
-        corps.append(nom, ou, quoi)
+        corps.append(quoi)
         carte.append(ic, corps)
         hote.append(carte)
       }
@@ -1233,8 +2206,27 @@ export class Menu {
     if (!this.preview) return // pas de WebGL pour le petit canvas : tant pis, on garde les vignettes
     clearFighter(this.preview.group)
     const parts = buildFighter(f)
-    this.apercu = parts[0] // on le fait courir sur place dans la vignette
-    this.fighterAffiche = f // c'est SA foulée qu'on joue : chacun la sienne
+    this.apercu = parts[0]
+    this.fighterAffiche = f
+    /*
+     * 🎭 LA POSTURE EST CHOISIE ICI, GUERRIER PAR GUERRIER.
+     *
+     * ⚠️ ELLE SE LIT DANS LE ROSTER, ELLE N'EST PAS DÉDUITE D'UN INDEX.
+     *
+     * On pourrait.number les cinq profils dans l'ordre du roster et prendre
+     * `index % 5`. Ce serait faux : le jour où quelqu'un ajoute un guerrier, ou
+     * en retire un, deux personnages voisins se retrouvent avec le même profil —
+     * et personne ne voit pourquoi. Une table lue par `id` coûte six lignes et
+     * ne peut pas se décaler toute seule.
+     *
+     * Le repli du perso est le profil « fluide », pas le premier de la liste :
+     * `customFighter` change l'apparence, pas la façon de se tenir.
+     */
+    this.posture = POSTURE_PAR_GUERRIER[f.id] ?? 'respirer'
+    // La phase, elle, sert à autre chose : que deux personnages du même profil
+    // ne se mettent pas à bouger ensemble. Elle est déduite de l'ID, donc stable.
+    this.phaseVie = (f.id.charCodeAt(0) % 7) / 7
+    if (this.branche) this.peindreCurseur(this.glisse)
     this.preview.group.add(...parts)
   }
 
@@ -1283,16 +2275,119 @@ export class Menu {
     p.camera.updateProjectionMatrix()
   }
 
-  /** Appelé à chaque image par la boucle de jeu : fait tourner l'aperçu. */
+  /** Appelé à chaque image par la boucle de jeu : anime et fait tourner l'aperçu. */
   update(dt: number) {
     if (this.current !== 'roster' || !this.preview) return
     this.resizePreview()
-    this.spin += dt * 0.7
+    this.temps += dt
+
+    /*
+     * 🎭 IL SE TIENT DEBOUT, IL NE COURS PAS.
+     *
+     * C'était `'course'` : le guerrier courait sur place dans une vignette. Dans
+     * un écran où l'on CHOISIT un personnage, on ne sait plus s'il court ou s'il
+     * attend — et le même raisonnement est déjà écrit dans `animerGuerrier`,
+     * où faire courir un coureur sur une grille de départ est qualifié de
+     * ridicule. La conclusion s'imposait : ici aussi.
+     *
+     * `'repos'` n'a pas de clip — il n'en existe aucun — et pose donc le
+     * guerrier debout, avec sa respiration.
+     */
+    animerGuerrier(this.apercu, this.fighterAffiche, this.anim, 'repos', dt, this.temps)
+    vieDeLobby(this.apercu, this.temps, this.posture, this.phaseVie)
+
+    this.brancherGlissement()
+
+    /*
+     * ⚠️ LA ROTATION, ET ELLE EST FAITE DE DEUX MOUVEMENTS ADDITIFS.
+     *
+     * `Math.sin(balayage) * 0.42` est le temps qui passe, `tirage` est ce que le
+     * doigt a ajouté. Les additionner, plutôt que les faire s'affronter, veut
+     * dire que le geste n'a jamais à « reprendre » le balayage : le joueur lâche
+     * au point qui lui plaît, et le personnage reste exactement là.
+     */
+    if (!this.glisse) this.balayage += dt * 0.42
+    this.spin = Math.sin(this.balayage) * 0.42 + this.tirage
     this.preview.group.rotation.y = this.spin
-    // Il court sur place pendant qu'on le regarde : une pose figée donnerait
-    // l'impression d'un mannequin, pas d'un coureur.
-    animerGuerrier(this.apercu, this.fighterAffiche, this.anim, 'course', dt, this.spin)
+
     this.preview.renderer.render(this.preview.scene, this.preview.camera)
+  }
+
+  /**
+   * 🖐️ Fait tourner l'aperçu sous le doigt, ou sous le bouton de la souris.
+   *
+   * ⚠️ UNE SEULE POINTEUSE POUR LES DEUX. Le tactile n'a pas de survol, donc
+   * « maintenir pendant qu'on glisse » est exactement le même geste que
+   * « maintenir le bouton pendant qu'on glisse » : pointer, puis glisser, puis
+   * relâcher. Deux implémentations pour deux synonymes, c'est deux occasions
+   * d'en casser une.
+   *
+   * ⚠️ ET LE GESTE EST PLACÉ SUR LE CANVAS, JAMAIS SUR L'ÉCRAN. Les vignettes,
+   * les palettes et les boutons du vestiaire doivent rester cliquables : un
+   * écouteur posé sur `#overlay` avalerait les changements de couleur.
+   */
+  private brancherGlissement() {
+    if (this.branche) return
+    this.branche = true
+    const cv = this.preview!.renderer.domElement
+
+    /*
+     * ⚠️ `touch-action: none`, SANS QUOI LA FEATURE N'EXISTE PAS SUR MOBILE.
+     *
+     * Le navigateur prend le doigt pour faire défiler la page : l'aperçu ne
+     * tourne pas du tout. C'est le genre d'oubli qui marche très bien sur un
+     * ordinateur et fait croire que le tactile est cassé.
+     */
+    cv.style.touchAction = 'none'
+    this.peindreCurseur(false)
+
+    cv.addEventListener('pointerdown', (e: PointerEvent) => {
+      this.glisse = true
+      this.pointeur = e.pointerId
+      this.dernierX = e.clientX
+      /*
+       * On capture le pointeur : sans cela, sortir du canvas en fin de geste —
+       * ce qu'on fait toujours — fait perdre le mouvement, et le guerrier
+       * s'arrête de tourner au milieu. C'est le geste le plus naturel du monde
+       * et il est toujours le plus mal géré.
+       */
+      cv.setPointerCapture(e.pointerId)
+      this.peindreCurseur(true)
+    })
+
+    const relacher = () => {
+      if (!this.glisse) return
+      this.glisse = false
+      this.pointeur = -1
+      this.peindreCurseur(false)
+    }
+    cv.addEventListener('pointerup', relacher)
+    cv.addEventListener('pointercancel', relacher)
+    // Et si la fenêtre perd le focus en plein geste — onglet changé, alert.
+    window.addEventListener('blur', relacher)
+
+    cv.addEventListener('pointermove', (e: PointerEvent) => {
+      if (!this.glisse || e.pointerId !== this.pointeur) return
+      this.tirage += (e.clientX - this.dernierX) * 0.012
+      this.dernierX = e.clientX
+    })
+  }
+
+  /**
+   * Le curseur : `grab` au repos, `grabbing` sous le doigt — et TEINTÉ.
+   *
+   * ⚠️ LA TEINTE EST CELLE DU GUERRIER, VOLONTAIREMENT.
+   *
+   * Le curseur est le seul élément de l'interface qui suit le doigt : sur mobile
+   * c'est lui, pas le bouton, qui dit « tu peux tourner ça ». Il porte donc la
+   * couleur du bandeau — celle que le joueur a choisie — pour que le geste et le
+   * personnage parlent du même sujet.
+   */
+  private peindreCurseur(actif: boolean) {
+    const cv = this.preview?.renderer.domElement
+    if (!cv) return
+    cv.style.cursor = actif ? 'grabbing' : 'grab'
+    cv.style.filter = actif ? `drop-shadow(0 0 7px ${cssColor(this.fighterAffiche.band)})` : ''
   }
 
   // ————— Les options —————
@@ -1358,9 +2453,36 @@ export class Menu {
     })
   }
 
-  private markQuality() {
+  /**
+ * 🎚️ La qualité : le bouton choisi, et ce qu'il faut.
+ *
+ * ⚠️ L'AIDE EST TIRÉE DE LA TABLE, ET ELLE DÉCRIT LE CRAN RÉSOLU.
+ *
+ * Trois raisons, chacune un vrai bug évité :
+ *
+ *  · la table des niveaux est la seule qui sache ce que chaque cran FAIT ;
+ *    le recopier en dur l'aurait fait mentir au premier réglage modifié — c'est
+ *    la règle du jeu entier, appliquée à sa propre interface.
+ *  · il faut décrire le cran RÉSOLU, pas le bouton. « Auto » n'est pas un
+ *    réglage mais un choix : sans dire « c'est Maxi sur ton appareil », le
+ *    joueur ne sait pas ce qu'il a, et il ne peut pas décider s'il doit
+ *    monter ou descendre.
+ *  · elle change donc avec le bouton, et pas une fois pour toutes à l'ouverture
+ *    des options.
+ */
+private markQuality() {
     for (const b of this.el.optQuality.querySelectorAll<HTMLElement>('button')) {
       b.classList.toggle('on', b.dataset.q === this.settings.quality)
+    }
+    const aide = document.getElementById('optQualityAide')
+    if (aide) {
+      const q = this.settings.quality
+      const resolu = resoudreQualite(q)
+      const n = NIVEAUX[resolu]
+      aide.textContent =
+        q === 'auto'
+          ? `Auto a choisi « ${n.nom} » sur cet appareil.`
+          : `${n.nom} — ${n.pixels}× les pixels, décor ${n.decor === 1 ? 'complet' : n.decor > 1 ? `écarté de ${Math.round((n.decor - 1) * 100)} %` : `serré de ${Math.round((1 - n.decor) * 100)} %`}.`
     }
   }
 

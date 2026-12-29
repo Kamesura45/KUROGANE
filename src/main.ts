@@ -10,10 +10,23 @@ import {
   TAILLE_OBSTACLE,
   type Tresor,
 } from './track'
-import { ajouterScore } from './scores'
+import { ajouterScore, ajouterInfini } from './scores'
 import { Input } from './input'
 import { Net, type RemotePlayer, type LobbyView } from './net'
 import { Bot, PROFILS, BOTS_MAX, construireRangees } from './bot'
+import {
+  DEPART,
+  ETAPES,
+  PLAN_NEIGE,
+  PLATEFORMES_NEIGE,
+  MURS_NEIGE,
+  JARRES_NEIGE,
+  FIN_APPRENTISSAGE,
+  BIOME_NEIGE,
+  BIOME_PONT,
+  type EtapeTuto,
+  type GesteTuto,
+} from './tuto'
 import { PERSO_ID, cssColor, skinEnTexte } from './roster'
 import {
   PARCHEMINS,
@@ -48,6 +61,8 @@ import {
   estAnonyme,
   monEmail,
   googleActif,
+  comptesCasses,
+  raisonServeur,
   inscriptionEmail,
   connexionEmail,
   verserPots,
@@ -61,8 +76,9 @@ import {
   oiseauxAmbiance,
   prechauffeFeu,
 } from './sfx'
-import { BIOMES, indexBiome } from './biomes'
-import type { Quality } from './settings'
+import { BIOMES, setDensiteDecor } from './biomes'
+import { installerOiseaux, majOiseaux } from './oiseaux'
+import { niveauDe, type Quality } from './settings'
 import { Musique } from './audio'
 
 // La longueur de la course vit dans track.ts — le module qui possède la piste.
@@ -218,6 +234,21 @@ scene.add(ambient, moon)
 
 const player = new Player(scene)
 const track = new Track(scene)
+/*
+ * 🎨 LE JEU S'OUVRE SUR UN FOND DE COULEUR, PAS SUR UNE PISTE.
+ *
+ * ⚠️ ICI, ET PAS DANS `backToMenu` SEULEMENT.
+ *
+ * Le premier écran s'affiche avant toute course : il n'y a donc encore personne
+ * pour passer par le retour au menu, et le terrain se voyait — piste au sol,
+ * bambous de part et d'autre, coureur planté au milieu. On tient la même règle
+ * qu'après une course : fond de couleur, et rien d'autre.
+ *
+ * C'est le même couple qu'ailleurs dans ce fichier : le terrain revient avec le
+ * coureur, et jamais l'un sans l'autre.
+ */
+track.setTerrain(false)
+player.mesh.visible = false
 
 // ————— Les adversaires en ligne (jusqu'à 9 avatars) —————
 // Un pool d'avatars fantômes qu'on ASSIGNE aux joueurs présents dans le salon.
@@ -232,6 +263,14 @@ interface Rival {
   name: string
   rank: number
   finished: boolean
+  /**
+   * 👻 Est-il encore relié ?
+   *
+   * ⚠️ Un joueur qui coupe garde sa place 30 s côté serveur (`onDrop`), le
+   * temps de revenir. Il reste donc dans la liste, et c'est voulu. Mais il ne
+   * doit plus être DESSINÉ en train de courir.
+   */
+  connecte: boolean
   /** Était-il en l'air à l'image précédente ? (pour la poussière d'atterrissage) */
   enLAir: boolean
 }
@@ -268,13 +307,38 @@ function syncRivals(others: RemotePlayer[]) {
       if (!libre) continue // plus de 9 rivaux : les suivants ne sont pas dessinés
       libre.active = true
       libre.reset(p.startLane)
-      r = { opp: libre, id: p.id, name: '', rank: 0, finished: false, enLAir: false }
+      r = { opp: libre, id: p.id, name: '', rank: 0, finished: false, connecte: true, enLAir: false }
       rivals.set(p.id, r)
     }
     r.opp.setFighter(p.fighter, p.skin)
     r.name = p.name || 'Rival'
     r.opp.setName(r.name)
     r.rank = p.rank
+
+    /*
+     * ————— 👻 LE COUREUR FANTÔME —————
+     *
+     * Un joueur qui coupe — écran verrouillé, appli en arrière-plan, réseau
+     * qui saute — garde sa place 30 secondes le temps de revenir. Il reste
+     * donc dans la liste que le serveur envoie, et il le FAUT : sa place, son
+     * rang et son chrono l'attendent.
+     *
+     * ⚠️ Mais ses positions, elles, ne viennent plus. Et l'avatar ne s'arrête
+     * pas pour autant : l'extrapolation le fait glisser sur sa dernière
+     * vitesse connue, tout droit, pendant une demi-minute. On voyait donc un
+     * rival courir seul, sans personne derrière — et l'on croyait à un bug
+     * d'affichage alors que c'était un joueur parti.
+     *
+     * Le client recevait `connected` depuis toujours et ne s'en servait pas.
+     * `active = false` suffit : `Opponent.update` masque le maillage et sort
+     * aussitôt, donc plus de dessin ET plus d'extrapolation. On garde en
+     * revanche le rival dans la table — il compte encore au classement, et il
+     * reprendra sa place tel quel si le réseau revient.
+     */
+    r.connecte = p.connected
+    r.opp.active = p.connected
+    if (!p.connected) continue
+
     r.opp.latency = net.rtt / 2
     r.opp.onNetUpdate(
       { lane: p.lane, y: p.y, distance: p.distance, sliding: p.sliding },
@@ -287,10 +351,16 @@ function syncRivals(others: RemotePlayer[]) {
   }
 }
 
-/** Le rival le plus proche DEVANT nous : la cible naturelle d'un sort offensif. */
+/**
+ * Le rival le plus proche DEVANT nous : la cible naturelle d'un sort offensif.
+ *
+ * ⚠️ Ni les arrivés, ni les DÉCONNECTÉS. Viser quelqu'un qui a coupé gâchait un
+ * parchemin sur un adversaire qu'on ne voit même plus — et le sort partait vers
+ * une position figée, donc dans le vide.
+ */
 function rivalDevant(): Rival | undefined {
   return [...rivals.values()]
-    .filter((r) => !r.finished && r.opp.distanceNow > distance)
+    .filter((r) => r.connecte && !r.finished && r.opp.distanceNow > distance)
     .sort((a, b) => a.opp.distanceNow - b.opp.distanceNow)[0]
 }
 
@@ -298,19 +368,47 @@ function rivalDevant(): Rival | undefined {
 const bots = PROFILS.map((p) => new Bot(scene, p))
 
 /**
- * La qualité graphique ne joue QUE sur le nombre de pixels dessinés — c'est de
- * loin le plus gros coût sur mobile, et diviser par 2 le pixelRatio, c'est 4
- * fois moins de pixels.
+ * La qualité graphique, en trois leviers.
  *
- * On ne touche SURTOUT pas à la brume : c'est elle qui décide à quelle distance
- * on découvre les obstacles. La rapprocher pour gagner des images/s donnerait
- * moins de temps pour réagir — ce serait un réglage de difficulté déguisé en
- * réglage graphique, et un désavantage en duel.
+ * ⚠️ LES PIXELS NE SONT PLUS LE SEUL LEVIER, ET C'ÉTAIT LE PROBLÈME.
+ *
+ * Ce réglage ne jouait que sur le nombre de pixels dessinés — de loin le plus
+ * gros coût sur mobile. Mais la bambouseraie ne coûte pas en pixels : elle coûte
+ * en **appels de dessin** (deux par massif, ~20 massifs visibles au pic) et en
+ * **triangles**. Un joueur qui divisait la densité d'écran par deux gardait donc
+ * ses 148 appels de dessin, et ne gagnait rien.
+ *
+ * Le même réglage descend donc maintenant jusqu'à la matière du décor :
+ *
+ *  · `pixels`  — le plafond de `pixelRatio`, inchangé.
+ *  · `decor`   — l'écartement des massifs : le levier des appels de dessin.
+ *  · `densite` — la matière dans un massif : le levier des triangles.
+ *
+ * ⚠️ ON NE TOUCHE SURTOUT PAS À LA BRUME : c'est elle qui décide à quelle
+ * distance on découvre les obstacles. La rapprocher pour gagner des images/s
+ * donnerait moins de temps pour réagir — ce serait un réglage de difficulté
+ * déguisé en réglage graphique, et un désavantage en duel.
  */
 function applyQuality(q: Quality) {
-  const mobile = matchMedia('(pointer: coarse)').matches
-  const cap = q === 'bas' ? 1 : q === 'haut' ? 2 : mobile ? 1.5 : 2
-  renderer.setPixelRatio(Math.min(devicePixelRatio, cap))
+  const n = niveauDe(q)
+  renderer.setPixelRatio(Math.min(devicePixelRatio, n.pixels))
+  setDensiteDecor(n.densite)
+  /*
+   * ⚠️ LE POOL EST VIDÉ, ET C'EST LA SEULE FAÇON QUE ÇA SE VOIE.
+   *
+   * Un massif est bâti une fois puis recyclé sur toute la course. Sans la purge,
+   * le nouveau réglage ne s'appliquerait qu'aux massifs construits plus tard —
+   * plusieurs centaines de mètres plus loin — et le joueur conclurait que le
+   * bouton ne marche pas.
+   *
+   * ⚠️ ET SI LE RÉGLAGE N'A PAS CHANGÉ, ON NE PURGE RIEN : les massifs sont
+   * reconstruits à l'identique (une graine, un tirage), donc les vider
+   * coûterait le même décor au prix de la reconstruction. Le bouton « Auto »
+   * rapporterait le même niveau qu'au chargement, et le joueur verrait la forêt
+   * disparaître une seconde — pour rien.
+   */
+  const change = track.budgetDecor() !== n.decor
+  track.setBudgetDecor(n.decor, change)
   resize() // setSize doit être rappelé après un changement de pixelRatio
 }
 
@@ -322,6 +420,21 @@ const flashEl = document.getElementById('flash')!
 const fumeeEl = document.getElementById('fumee')!
 /** 🎯 La terre du kunai : des éclaboussures sur les BORDS de l'écran, jusqu'au 🍵 thé */
 const terreEl = document.getElementById('terre')!
+// ♾️ Le brasier du mode infini. Toute sa mise en scène vit dans la CSS ; le jeu
+// ne touche qu'à une variable, `--proche` (cf. #brasier dans style.css).
+const brasierEl = document.getElementById('brasier')!
+const degatsEl = document.getElementById('degats')!
+const degatsPucesEl = document.getElementById('degatsPuces')!
+const degatsMotEl = document.getElementById('degatsMot')!
+const jarresEl = document.getElementById('jarres')!
+const jarresNEl = document.getElementById('jarresN')!
+const jarresPctEl = document.getElementById('jarresPct')!
+const pauseEl = document.getElementById('pause')!
+const pauseTitreEl = document.getElementById('pauseTitre')!
+const pauseMotEl = document.getElementById('pauseMot')!
+const btnPauseEl = document.getElementById('btnPause')!
+const btnReprendreEl = document.getElementById('btnReprendre')!
+const btnQuitterPartieEl = document.getElementById('btnQuitterPartie')!
 const progressEl = document.getElementById('progressfill')!
 const gapEl = document.getElementById('gap')!
 const aspiEl = document.getElementById('aspi')!
@@ -374,6 +487,29 @@ let shadersPrets = false
  * consomme quand le salon est réellement là.
  */
 let relancerDesLobby = false
+
+/**
+ * ⏳ Combien de temps on passe SUR LA GRILLE avant le GO, en ms.
+ *
+ * Le décompte total est posé par le serveur (`startAt`, l'instant du GO) ; ce
+ * chiffre-ci ne décide que du moment où l'on QUITTE LE SALON pour rejoindre la
+ * piste. Les secondes d'avant se passent au salon, à regarder qui court.
+ *
+ * ⚠️ Il a un jumeau côté serveur (`PISTE_MS` dans RaceRoom.ts), et les deux
+ * doivent rester d'accord — mais une divergence ne casserait RIEN : le GO tombe
+ * à la milliseconde près sur tous les téléphones quoi qu'il arrive, puisqu'il
+ * ne dépend que de `startAt`. On verrait seulement la grille un peu plus tôt ou
+ * un peu plus tard.
+ */
+const PISTE_MS = 4_000
+
+/**
+ * ⚔️ La graine d'une course lancée mais pas encore rejointe.
+ *
+ * Non nulle pendant les secondes de salon qui précèdent la grille. C'est la
+ * boucle de jeu qui la consomme, au moment dit.
+ */
+let departImminent: number | null = null
 /**
  * 🧪 Le banc d'essai fige la course (cf. le guichet `__sorts` en fin de
  * fichier). Le monde s'arrête, mais TOUT LE RESTE continue de tourner : les
@@ -384,6 +520,180 @@ let relancerDesLobby = false
  * ce drapeau y reste donc à `false` pour toujours.
  */
 let gele = false
+
+/*
+ * ————— ⏸ La pause —————
+ *
+ * ⚠️ ELLE N'EXISTE PAS EN LIGNE, et ce n'est pas un oubli : les autres
+ * continuent de courir. Figer sa propre piste pendant que la course avance
+ * donnerait un écran menteur — on reprendrait cinq secondes plus tard en ayant
+ * traversé cinq secondes d'obstacles sans les voir. Le bouton reste, mais il
+ * n'y propose que de QUITTER.
+ *
+ * Hors ligne, on met `dt` à zéro plutôt que de traiter chaque cas : chrono,
+ * distance, sorts, flammes, tout est écrit en `x += v * dt` et s'arrête donc de
+ * lui-même. Un drapeau lu à un seul endroit ne peut pas être oublié dans un
+ * coin du code.
+ */
+let enPause = false
+/*
+ * ————— ⏳ LA REPRISE EN 3, 2, 1 —————
+ *
+ * « Reprendre » ne relance plus la course à l'instant du clic. Le doigt qui
+ * vient de toucher le bouton est encore en l'air, loin de la piste : repartir
+ * tout de suite, c'est se prendre l'obstacle qu'on avait devant soi avant
+ * d'avoir reposé les yeux dessus. Trois secondes, et le même 3-2-1 qu'au
+ * départ — un décompte qu'on connaît déjà n'a pas besoin d'être expliqué.
+ *
+ * ⚠️ Pendant ce temps `enPause` RESTE levé : le monde est figé ET le verrou
+ * des gestes reste mis. Un swipe nerveux pendant le « 2 » ne doit pas faire
+ * sauter le coureur avant le GO.
+ */
+const REPRISE_S = 3
+/** Le « GO ! » reste affiché un instant après la reprise : on le lit en repartant. */
+const REPRISE_GO_S = 0.5
+let repriseActive = false
+let reprise = 0
+let repriseChiffre = 0
+
+/*
+ * ————— ♾️ LE MODE INFINI —————
+ *
+ * Pas de ligne d'arrivée : on court jusqu'à ce que les flammes vous rattrapent.
+ * Ce qui les rapproche n'est pas le temps, c'est la MALADRESSE — cinq obstacles
+ * encaissés et c'est fini.
+ *
+ * ⚠️ CINQ COUPS, PAS CINQ RENCONTRES. Ne comptent que les vrais trébuchements :
+ *   · l'armure qui encaisse ne compte pas — c'est tout son intérêt ;
+ *   · une escalade ne compte pas — on a franchi l'obstacle, pas subi.
+ * Les deux sont déjà des branches distinctes au moment de la collision, si
+ * bien que la règle s'écrit là où le joueur perd VRAIMENT sa vitesse, et nulle
+ * part ailleurs.
+ */
+let modeInfini = false
+/**
+ * ————— 🎓 LE TUTORIEL —————
+ *
+ * Deux temps, et l'état tient en trois variables :
+ *
+ *  · `modeTuto`  — on y est ou non ; il coupe les scores, les pots et le podium ;
+ *  · `phaseTuto` — `neige` (on apprend) puis `pont` (on court) ;
+ *  · `etapeTuto` — quelle fiche vient ensuite, dans `ETAPES`.
+ *
+ * ⚠️ Rien n'est enregistré pendant un tutoriel : ni record, ni ligne au
+ * tableau, ni monnaie. On le rejoue autant qu'on veut, et un classement qu'on
+ * remplit en répétant ses gammes ne classe plus rien.
+ */
+let modeTuto = false
+let phaseTuto: 'neige' | 'pont' = 'neige'
+let etapeTuto = 0
+/**
+ * Le geste que la fiche attend, ou `null` si la course tourne.
+ *
+ * ⚠️ On attend le VRAI geste, pas un « appuyez pour continuer ». Faire le
+ * mouvement à l'arrêt, le voir marcher, puis le refaire trois secondes plus
+ * tard devant l'obstacle : c'est la seule façon d'apprendre un geste. Lire
+ * « swipe vers le haut » et cliquer OK ne fait apprendre que le bouton OK.
+ */
+let tutoAttend: GesteTuto | null = null
+/**
+ * 🔒 Les changements de ligne sont-ils permis ?
+ *
+ * ⚠️ Faux au début du tutoriel, et c'est délibéré. Un débutant qui dérive sur
+ * le côté rate l'obstacle qu'on vient de lui expliquer et ne comprend pas
+ * pourquoi : la leçon portait sur le saut, elle s'est jouée sur la ligne. Les
+ * lignes s'ouvrent à l'étape qui les enseigne, et ne se referment plus.
+ */
+let tutoLignes = false
+/** 🚀 La fiche du départ canon a-t-elle été montrée pour cette course ? */
+let tutoDepartVu = false
+/**
+ * 🏃 La vitesse d'avant le gel, rendue au relâchement.
+ *
+ * ⚠️ SANS ELLE, LE GESTE NE PORTAIT PAS. Le gel met la vitesse à zéro, et la
+ * reprise la ramène doucement (un lerp à 1,2 par seconde) : un saut lâché juste
+ * après ne couvrait que ~4 m au lieu de 13,8, et retombait bien avant la
+ * barrière. On aurait appris un mouvement sans effet — le contraire de ce qu'un
+ * tutoriel doit faire.
+ *
+ * On rend donc l'élan qu'on avait pris. Le monde s'est arrêté le temps de lire,
+ * puis repart exactement où il en était, avec le geste déjà en cours.
+ */
+let tutoVitesse = 0
+/** Combien de coups encaissés, de 0 à DEGATS_MAX. Ne redescend jamais. */
+let degats = 0
+const DEGATS_MAX = 5
+
+/*
+ * ————— 🏺 La lourdeur des jarres —————
+ *
+ * En course sans fin, percuter une poterie ne coûte plus seulement l'instant du
+ * choc : ça ALOURDIT, et ça reste. Chaque jarre encaissée retire un cran de
+ * vitesse de croisière, définitivement — jusqu'au 🍵 thé, qui lave tout.
+ *
+ * ⚠️ C'est ce qui redonne un rôle au thé. Il ne lavait que les afflictions
+ * (poison, chaînes, fumigène), toutes envoyées par un ADVERSAIRE — donc
+ * inexistantes ici. Un rouleau qui ne peut jamais rien soigner est un rouleau
+ * mort ; celui-ci répond maintenant à un mal qu'on peut vraiment attraper.
+ *
+ * ⚠️ ET IL Y A UN PLANCHER. Sans lui, une poignée de jarres ramènerait la
+ * course à l'arrêt et il n'y aurait plus rien à jouer — juste à attendre les
+ * flammes. On perd jusqu'à 40 % de croisière, pas davantage : assez pour que ça
+ * pèse, jamais assez pour que la partie soit finie sans l'être.
+ */
+let lourdeur = 0
+const LOURDEUR_PAR_JARRE = 0.07
+const LOURDEUR_PLANCHER = 0.6
+
+/**
+ * ♾️ Le dernier tronçon franchi — la « carte » qu'on vient de boucler.
+ *
+ * Sert à repérer le moment où l'on recommence : c'est là qu'on encaisse les
+ * pots verts, comme une course en ligne verse les siens à l'arrivée.
+ *
+ * ⚠️ BOUCLER UNE CARTE NE REND AUCUNE VIE. On garde le même droit à l'erreur du
+ * début à la fin : sinon la partie ne finirait jamais pour qui tient un tour, et
+ * « cinq obstacles » ne voudrait plus rien dire — ce serait « cinq par carte »,
+ * une règle qu'on ne peut plus énoncer d'une phrase.
+ */
+let dernierTroncon = 0
+
+/**
+ * L'avancement dans la course, de 0 à 1 — ce qui fait monter la croisière.
+ *
+ * ⚠️ EN INFINI, ÇA PLAFONNE. `distance / COURSE_LENGTH` grandit sans borne
+ * quand il n'y a plus de ligne d'arrivée : la vitesse de croisière doublerait
+ * tous les deux kilomètres et le jeu deviendrait injouable au bout de quelques
+ * minutes, non par difficulté mais par absurdité. On monte donc jusqu'au
+ * maximum d'une course ordinaire, puis on s'y tient — la tension vient des
+ * flammes, pas d'une vitesse que personne ne peut plus tenir.
+ */
+function avancement() {
+  const t = distance / COURSE_LENGTH
+  return modeInfini ? Math.min(1, t) : t
+}
+
+/**
+ * 🏺 Ce qui reste de la vitesse de croisière, une fois les jarres encaissées.
+ * 1 quand on est net ; jamais moins que le plancher (cf. LOURDEUR_PLANCHER).
+ */
+function facteurLourdeur() {
+  if (!modeInfini || lourdeur === 0) return 1
+  return Math.max(LOURDEUR_PLANCHER, 1 - LOURDEUR_PAR_JARRE * lourdeur)
+}
+
+/**
+ * Est-on dans les derniers mètres, ceux du sprint final ?
+ *
+ * ⚠️ Toujours FAUX en infini. Le test d'origine (`distance >= COURSE_LENGTH -
+ * SPRINT_ZONE`) deviendrait vrai pour de bon passé 1 800 m, et le jeu resterait
+ * en « sprint final » jusqu'à la fin de la partie : bannière collée à l'écran,
+ * foulée pressée en permanence, sorts bridés. Une course sans fin n'a pas de
+ * dernière ligne droite.
+ */
+function versLaFin() {
+  return !modeInfini && distance >= COURSE_LENGTH - SPRINT_ZONE
+}
 let escaladeT = 0 // temps de freinage restant après une escalade
 let stumblePrec = 0 // sa valeur à l'image d'avant : sert à repérer le choc
 let netTimer = 0 // pour n'envoyer notre position que 10 fois/s
@@ -1180,6 +1490,19 @@ for (let i = 0; i < 40; i++) {
 let petalesActifs = false // on ne fait NAÎTRE de nouveaux pétales qu'au départ
 let ventPhase = 0 // l'horloge de la rafale (le chrono, lui, est figé au décompte)
 
+/*
+ * 🐦 Le défilement de l'image, mémorisé.
+ *
+ * `updateEffets` le reçoit en paramètre et le donne à tout ce qui vole ou tombe.
+ * Les oiseaux, eux, sont rappelés depuis la boucle — là où se décide leur
+ * `ambiance`, donc à un autre endroit — et ils en ont besoin aussi. Plutôt que
+ * de réécrire `speed * dt` à un second endroit (et de risquer la règle
+ * « le monde défille avec la vitesse du joueur, pas avec le temps »), on garde
+ * la valeur au moment où elle est calculée : une source, deux lecteurs.
+ */
+let scrollImage = 0
+installerOiseaux(scene)
+
 /**
  * (Re)lâche un pétale. `neuf` : au tout premier souffle on en sème déjà EN
  * TRAVERS de l'écran — sinon la première seconde est vide, le temps qu'ils
@@ -1707,7 +2030,7 @@ function botsEnCourse() {
  */
 function majTetes() {
   // Toi : ta tete et ton nom, a ta hauteur de course
-  coureurMoi.wrap.style.bottom = `${Math.min(100, (distance / COURSE_LENGTH) * 100)}%`
+  coureurMoi.wrap.style.bottom = `${Math.min(100, (((modeInfini ? distance % COURSE_LENGTH : distance)) / COURSE_LENGTH) * 100)}%`
   coureurMoi.etiq.textContent = menu.settings.name || 'Toi'
 
   // Les rivaux : les bots en entrainement, les joueurs en ligne. Le meme banc
@@ -1886,6 +2209,19 @@ function lancerParchemin() {
     // renvoyant un sort (cf. subirSort). C'est une garde, pas un minuteur.
     miroirFin = Infinity
   } else if (kind === 'the') {
+    /*
+     * ⚠️ CES TROIS LIGNES SONT LA LISTE DES AFFLICTIONS. Pas une table ailleurs.
+     *
+     * Il existait un `AFFLICTIONS = ['kusarigama', 'fumigene', 'senbon']` dans
+     * parchemin.ts, jamais lu : le thé mettait à zéro trois minuteurs écrits
+     * ici. Deux listes du même ensemble, dont une seule faisait le travail — et
+     * le jour où une affliction de plus est arrivée, on l'a ajoutée ici sans la
+     * mettre là-bas. Aucun test n'aurait vu la différence : la table serve à
+     * rien, elle ne pouvait rien faire.
+     *
+     * Ajouter une affliction, c'est donc ajouter ICI un minuteur, et le guest
+     * du bloc « the » plus bas. Le parchemin n'a plus de liste à tenir.
+     */
     // 🍵 Le thé lave TOUT d'un coup — y compris ce qu'on vient d'encaisser
     kusarigamaFin = 0
     fumigeneFin = 0
@@ -1895,8 +2231,28 @@ function lancerParchemin() {
     libererChaines(player.mesh) // ⛓️ les chaînes tombent
     dissiperBrume(player.mesh) // ☠️ la brume se lève
     terreEl.classList.remove('on') // 🎯 la terre du kunai s'en va avec le reste
+    /*
+     * ♾️🏺 …et la LOURDEUR des jarres part avec le reste.
+     *
+     * C'est ce qui rend le thé utile en course sans fin : les afflictions qu'il
+     * lavait (poison, chaînes, fumigène) viennent toutes d'un adversaire, et il
+     * n'y en a pas. Sans ce mal-là, il ne soignerait jamais rien.
+     */
+    const pesait = lourdeur
+    lourdeur = 0
+    majJarres() // le compteur retombe a zero avec le poids
     theFin = time + THE_DUREE // 🍵 les cercles montent
     sonDeSoin()
+    // On ne se vante que s'il y avait quelque chose à laver : annoncer une
+    // guérison quand on courait déjà net ferait douter de ce que fait le thé.
+    if (modeInfini && pesait > 0) toast('🍵 Le poids des jarres s\'en va — pleine vitesse')
+    /*
+     * ⚠️ LE THÉ EST LE SEUL LAVEUR DU JEU, ET SA LISTE EST JUSTE AU-DESSUS.
+     *
+     * Rien d'autre ne nettoie une affliction : ni le kunai, ni la Course du
+     * Nord. Une affliction ajoutée ici doit donc être lavée ICI, ou elle devient
+     * définitive — et le joueur n'a aucun moyen de s'en débarrasser.
+     */
   }
   // ————— 🔮 Le portail : il part, il ne vise pas —————
   else if (kind === 'onmyoji') {
@@ -1933,6 +2289,35 @@ function lancerParchemin() {
       ;(m.material as THREE.MeshBasicMaterial).color.setHex(couleur)
     }
     for (const a of portailArcs) (a.material as THREE.LineBasicMaterial).color.setHex(couleur)
+  }
+  /*
+   * ————— ♾️🎯 En course sans fin, le kunai vise la PISTE —————
+   *
+   * Il n'y a personne devant : le lancer sur un adversaire le rendrait muet
+   * (« …mais tu mènes déjà ! ») et le rouleau ne servirait à rien. Il fait donc
+   * sauter le prochain MUR — le seul obstacle qu'on ne peut pas franchir
+   * proprement, puisqu'on l'escalade et que l'escalade se paie en vitesse.
+   *
+   * ⚠️ Le mur seulement. Barrières et barres hautes se sautent ou se glissent :
+   * un kunai qui ferait sauter n'importe quoi vaudrait beaucoup ou rien selon le
+   * hasard de ce qui se présente. Limité au mur, il répond toujours à la même
+   * question — « celui-là, je ne veux pas le grimper ».
+   *
+   * Sans mur en vue, on REND le rouleau : le gâcher sur un vide serait une
+   * punition pour avoir appuyé une seconde trop tôt.
+   */
+  else if (modeInfini && kind === 'kunai') {
+    const ou = track.detruireMurDevant(player.mesh.position.x)
+    if (!ou) {
+      slots.unshift(kind)
+      drawSlots()
+      toast('🎯 …aucun mur droit devant')
+      return
+    }
+    player.geste('lancer')
+    boom(ou) // 💥 la lame éclate sur la pierre
+    jouerBruit('coup')
+    toast('🎯 Le mur vole en éclats !')
   }
   // ————— Offensif : ça part chez quelqu'un —————
   else if (p.cible === 'adversaire') {
@@ -2011,7 +2396,7 @@ function combatActif() {
  * canon ; après, le sprint final — deux moments où seul le martèlement compte.
  */
 function acte2() {
-  return state === 'course' && distance < COURSE_LENGTH - SPRINT_ZONE
+  return state === 'course' && !versLaFin()
 }
 
 /**
@@ -2100,7 +2485,23 @@ function encaisserPots() {
   // Remis à zéro TOUT DE SUITE : un double appel ne doit pas payer deux fois
   recolte.mon = 0
   recolte.hisui = 0
-  void verserPots(total).then(() => majAffichageBourse())
+  void verserPots(total).then(({ verse }) => {
+    if (verse) {
+      majAffichageBourse()
+      return
+    }
+    /*
+     * ⚠️ REFUSÉ : on REMET la récolte de côté au lieu de la jeter.
+     *
+     * Le serveur n'accepte qu'un versement par minute. En course ordinaire on
+     * ne verse qu'à l'arrivée, le cas ne se posait pas ; en course SANS FIN on
+     * verse à chaque tronçon, et une carte bouclée un peu vite passe sous le
+     * délai. Sans ce retour en arrière, le joueur perdrait les pots d'un tour
+     * entier pour avoir couru trop bien.
+     */
+    recolte.mon += total.mon
+    recolte.hisui += total.hisui
+  })
 }
 
 /**
@@ -2280,7 +2681,7 @@ function resoudCoup() {
  */
 function inSprintZone() {
   return (
-    (state === 'course' && distance >= COURSE_LENGTH - SPRINT_ZONE) ||
+    (state === 'course' && versLaFin()) ||
     state === 'depart'
   )
 }
@@ -2289,6 +2690,64 @@ function inSprintZone() {
 function backToMenu(banner?: string) {
   state = 'menu'
   online = false
+  /*
+   * 🎨 AU MENU, IL N'Y A PAS DE PISTE — IL Y A UN FOND DE COULEUR.
+   *
+   * Le menu ne montre plus ni la piste, ni le sol de forêt, ni les bambous : la
+   * scène 3D se réduit à son fond, et l'interface flotte dessus. C'est un parti
+* pris esthétique autant qu'un gain : une piste qui défile derrière un menu
+   * donne le mouvement à l'interface, et l'œil ne sait plus s'il regarde un
+   * décor ou un écran.
+   *
+   * ⚠️ LE COUREUR PART AVEC LE TERRAIN. Le laisser visible le ferait flotter
+   * au-dessus du vide — un personnage sans sol se lit comme une erreur, pas
+   * comme une affiche. L'aperçu 3D du choix de guerrier, lui, n'est pas
+   * concerné : il a sa PROPRE scène et son propre canvas (cf. `Preview` dans
+   * menu.ts), et il tourne toujours.
+   *
+   * ⚠️ Et le fond, lui, n'est pas touché : c'est une couleur. C'est même
+   * exactement ce qu'on garde.
+   */
+  track.setTerrain(false)
+  player.mesh.visible = false
+  // ♾️ On quitte le mode infini en même temps que la course : sans ça, le
+  // brasier resterait allumé derrière le menu, et la course suivante hériterait
+  // d'une règle qu'on n'a pas choisie.
+  modeInfini = false
+  /*
+   * 🎓 Le tutoriel aussi — y compris la FICHE, qui vit hors de `#overlay` et ne
+   * disparaît donc pas en changeant d'écran. Quitter pendant une explication
+   * l'aurait laissée par-dessus le menu-titre.
+   */
+  modeTuto = false
+  phaseTuto = 'neige'
+  etapeTuto = 0
+  tutoAttend = null
+  tutoEl.classList.add('hidden')
+  tutoEl.classList.remove('tape')
+  gele = false
+  // ⏸ On sort de la pause en même temps que de la course, et le bouton s'en va.
+  ouvrirPause(false)
+  btnPauseEl.classList.add('hidden')
+  degats = 0
+  lourdeur = 0 // 🏺 on repart léger
+  dernierTroncon = 0 // ♾️ la carte repart du premier tour
+  majJarres()
+  majBrasier()
+  /*
+   * ⏳ UNE COURSE LANCÉE MAIS PAS ENCORE REJOINTE S'ANNULE ICI.
+   *
+   * Sans cette ligne, quitter le salon pendant les secondes d'attente
+   * n'empêchait rien : la boucle de jeu tenait toujours sa graine et
+   * rapatriait le joueur sur la piste quelques secondes plus tard, depuis le
+   * menu principal. Le décompte en deux temps a ouvert cette fenêtre — avant,
+   * on partait à l'instant même et il n'y avait rien à annuler.
+   *
+   * ⚠️ C'est le passage OBLIGÉ de tous les abandons (quitter le salon,
+   * annuler, erreur réseau) : le poser ailleurs en oublierait un.
+   */
+  departImminent = null
+  menu.setDepartSalon(null)
   musique.jouer('menu')
   clearRivals()
   for (const b of bots) {
@@ -2322,6 +2781,426 @@ function backToMenu(banner?: string) {
   menu.showTitle(banner)
 }
 
+
+/**
+ * ♾️ Rapproche (ou éteint) le brasier, d'après les dégâts encaissés.
+ *
+ * Une seule variable CSS porte tout : la hauteur des flammes, leur emprise sur
+ * les bords, leur éclat. Écrire les cinq paliers en dur des deux côtés aurait
+ * demandé de les tenir d'accord à jamais.
+ *
+ * Le plancher à 0,1 n'est pas décoratif : sans lui, un joueur qui n'a rien
+ * encaissé ne verrait AUCUN feu et ne saurait pas qu'il est poursuivi. La règle
+ * doit s'apprendre en jouant, pas dans un écran d'aide.
+ */
+/**
+ * 🏺 Le compte des jarres percutées, sous le chiffre principal.
+ *
+ * Il ne s'affiche qu'en course sans fin : ailleurs, une jarre ne laisse aucune
+ * trace après le choc, et un compteur figé à zéro poserait une question sans
+ * réponse.
+ */
+/**
+ * ⏸ Ouvre ou ferme le voile de pause.
+ *
+ * ⚠️ EN LIGNE, ON N'ARRÊTE RIEN. Les autres continuent de courir : figer sa
+ * propre piste donnerait un écran menteur, et l'on reprendrait après avoir
+ * traversé sans les voir les obstacles de ces secondes-là. Le voile s'ouvre
+ * quand même — il faut pouvoir quitter — mais le jeu tourne derrière, et le
+ * texte le dit franchement au lieu de laisser croire à un répit.
+ */
+function ouvrirPause(ouvert: boolean) {
+  // Le bouton ne répond qu'en course : au menu ou sur l'écran de fin, il n'y a
+  // rien à mettre en pause, et le voile masquerait ce qu'on est en train de lire.
+  if (ouvert && state !== 'course' && state !== 'depart') return
+  /*
+   * ⏳ Ouvrir OU fermer le voile coupe une reprise en cours. Rouvrir la pause
+   * pendant le « 2 » doit figer de nouveau, et quitter ne doit rien laisser
+   * décompter derrière le menu. `reprendre()` relance le sien juste après.
+   */
+  arreterReprise()
+  enPause = ouvert && !online
+  pauseEl.classList.toggle('hidden', !ouvert)
+  pauseTitreEl.textContent = online ? '⚔️ Course en ligne' : '⏸ Pause'
+  /*
+   * ⌨️ Le rappel de la touche T n'apparaît QUE sur un appareil à pointeur fin —
+   * c'est-à-dire une souris, donc un clavier. L'afficher sur un téléphone
+   * parlerait d'une touche qui n'existe pas, à côté d'un bouton qu'on a sous le
+   * pouce.
+   */
+  const clavier = matchMedia('(pointer: fine)').matches ? ' (ou la touche T)' : ''
+  pauseMotEl.textContent = online
+    ? 'La course CONTINUE — on ne met pas les autres en attente. Tu peux la quitter, mais tu ne la reprendras pas.'
+    : `La course est arrêtée. Reprends quand tu veux${clavier} — un 3, 2, 1 te laissera le temps de te replacer.`
+  // « Reprendre » ne promet pas la même chose des deux côtés : hors ligne on
+  // repart où l'on s'est arrêté, en ligne on retourne à une course qui a
+  // continué sans nous.
+  /*
+   * ⚠️ L'icône garde son <span class="ic"> : un `textContent` l'écrasait dès la
+   * première pause, et la flèche perdait son geste au survol.
+   */
+  const ic = document.createElement('span')
+  ic.className = 'ic'
+  ic.textContent = online ? '↩' : '▶'
+  btnReprendreEl.replaceChildren(ic, online ? ' RETOUR À LA COURSE' : ' REPRENDRE')
+}
+
+/** ▶ Reprendre depuis le voile : on le ferme, puis 3, 2, 1 si la course était figée. */
+function reprendre() {
+  ouvrirPause(false)
+  /*
+   * Pas de décompte quand rien n'était figé, ou quand il y en a déjà un :
+   * · EN LIGNE, la course a continué sans nous — décompter ferait perdre trois
+   *   secondes de plus à celui qui revient ;
+   * · pendant le 3-2-1 du DÉPART, qui est déjà un décompte et repart tout seul
+   *   là où il s'était arrêté ;
+   * · sur une FICHE du tuto, où la piste est gelée de toute façon.
+   */
+  if (online || state !== 'course' || gele) return
+  enPause = true // cf. l'en-tête de REPRISE_S : le monde reste figé
+  repriseActive = true
+  reprise = REPRISE_S
+  repriseChiffre = 0 // la première image annoncera le 3, avec son bip
+  countEl.textContent = String(REPRISE_S)
+  countEl.classList.add('show')
+}
+
+/** ⏳ Coupe le décompte de reprise, s'il y en a un. */
+function arreterReprise() {
+  if (!repriseActive) return
+  repriseActive = false
+  countEl.classList.remove('show')
+}
+
+/**
+ * ⏳ Fait avancer la reprise d'une image.
+ *
+ * ⚠️ Avec le temps BORNÉ de la boucle (`ecoule`, 0,05 s au plus), pas avec
+ * l'horloge murale. Un onglet mis en arrière-plan pendant le « 2 » ne reçoit
+ * plus d'images : à l'horloge murale, le décompte expirerait sans témoin et
+ * la course repartirait pendant qu'on regarde ailleurs.
+ */
+function avancerReprise(ecoule: number) {
+  reprise -= ecoule
+  const chiffre = reprise > 0 ? Math.ceil(reprise) : 0
+  if (chiffre !== repriseChiffre) {
+    repriseChiffre = chiffre
+    countEl.textContent = chiffre > 0 ? String(chiffre) : 'GO !'
+    jouerBruit(chiffre > 0 ? 'bip' : 'go')
+    // GO : le monde repart. Le mot reste un instant, la course n'attend pas.
+    if (chiffre === 0) enPause = false
+  }
+  if (reprise <= -REPRISE_GO_S) arreterReprise()
+}
+
+function majJarres() {
+  jarresEl.classList.toggle('hidden', !modeInfini)
+  if (!modeInfini) return
+  jarresNEl.textContent = String(lourdeur)
+  // Le pourcentage n'apparaît que s'il y a quelque chose à perdre : « −0 % »
+  // occuperait la place pour ne rien dire.
+  const perte = Math.round((1 - facteurLourdeur()) * 100)
+  jarresPctEl.textContent = perte > 0 ? `−${perte} %` : ''
+}
+
+function majBrasier() {
+  const p = modeInfini ? 0.1 + 0.9 * (degats / DEGATS_MAX) : 0
+  brasierEl.style.setProperty('--proche', p.toFixed(3))
+  const critique = modeInfini && DEGATS_MAX - degats <= 1
+  // Le dernier palier bat plus vite : on doit sentir que c'est maintenant,
+  // sans avoir à lire un chiffre.
+  brasierEl.classList.toggle('critique', critique)
+
+  // ————— Le compte des coups, en haut au milieu —————
+  degatsEl.classList.toggle('hidden', !modeInfini)
+  degatsEl.classList.toggle('critique', critique)
+  if (!modeInfini) return
+
+  // Les pastilles sont bâties une fois puis seulement rallumées : les recréer à
+  // chaque coup relancerait leur transition depuis le début, et le fondu de
+  // celles déjà éteintes repartirait à zéro sous les yeux du joueur.
+  if (degatsPucesEl.childElementCount !== DEGATS_MAX) {
+    degatsPucesEl.replaceChildren(
+      ...Array.from({ length: DEGATS_MAX }, () => document.createElement('i'))
+    )
+  }
+  const puces = degatsPucesEl.children
+  for (let i = 0; i < puces.length; i++) puces[i].classList.toggle('pris', i < degats)
+
+  /*
+   * ⚠️ COURT. Le chrono tient le coin gauche, les boutons le coin droit : au
+   * milieu il ne reste qu'environ 145 px sur un téléphone étroit. « 6 avant les
+   * flammes » passait sous les boutons. Les PASTILLES disent déjà tout — celles
+   * qui restent et celles qu'on a perdues — ce mot n'est qu'un rappel chiffré.
+   */
+  const reste = DEGATS_MAX - degats
+  degatsMotEl.textContent =
+    reste === 0 ? 'RATTRAPÉ' : reste === 1 ? 'DERNIÈRE' : `reste ${reste}`
+}
+/**
+ * ————— ♾️ Un coup encaissé, en mode infini —————
+ *
+ * Appelée depuis la SEULE branche où le joueur perd vraiment sa vitesse :
+ * l'armure et l'escalade passent ailleurs, et ne comptent donc jamais.
+ *
+ * Le compteur ne redescend pas. C'était tentant — récompenser une longue série
+ * propre en éloignant un peu les flammes — mais cela changerait la règle
+ * annoncée : « cinq obstacles et c'est fini » deviendrait « cinq obstacles
+ * rapprochés ». Une règle qu'on ne peut pas énoncer en une phrase ne se retient
+ * pas, et le joueur ne saurait plus combien il lui reste de droit à l'erreur.
+ */
+function encaisserCoup() {
+  degats = Math.min(DEGATS_MAX, degats + 1)
+  majBrasier()
+  const reste = DEGATS_MAX - degats
+  if (reste <= 0) {
+    finInfini()
+    return
+  }
+  // Le message ne RÉPÈTE plus le compte : la jauge du haut le montre en
+  // permanence. Il marque l'instant du coup, ce qu'une jauge ne sait pas faire.
+  toast(reste === 1 ? '🔥 Dernière chance !' : '🔥 Les flammes gagnent du terrain')
+}
+
+/**
+ * ————— ♾️ Les flammes ont rattrapé le coureur —————
+ *
+ * On mesure en MÈTRES, et le plus loin gagne — l'inverse d'une course. Le
+ * record vit donc sous sa propre clé : le mêler aux chronos rendrait les deux
+ * illisibles, puisqu'ils ne se comparent pas dans le même sens.
+ */
+/* ————————————————————————————————————————————————————————————
+   🎓 LE TUTORIEL
+   ———————————————————————————————————————————————————————————— */
+
+/** Les éléments de la fiche, cherchés une fois. */
+const tutoEl = document.getElementById('tuto')!
+const tutoTitreEl = document.getElementById('tutoTitre')!
+const tutoTexteEl = document.getElementById('tutoTexte')!
+const tutoDoigtEl = document.getElementById('tutoDoigt')!
+const tutoClavierEl = document.getElementById('tutoClavier')!
+const tutoEtapeEl = document.getElementById('tutoEtape')!
+
+/** ▶️ On entre dans le tutoriel : la neige, et personne autour. */
+function demarrerTuto() {
+  online = false
+  modeInfini = false
+  modeTuto = true
+  phaseTuto = 'neige'
+  etapeTuto = 0
+  tutoAttend = null
+  tutoLignes = false
+  tutoDepartVu = false
+  nbBots = 2 // 🌉 ils ne courent qu’au second temps (cf. startRace)
+  startRace(Math.floor(Math.random() * 2 ** 31))
+}
+
+/**
+ * ⏸ Fige la course et pose la fiche.
+ *
+ * ⚠️ On réutilise `gele`, écrit pour le banc d'essai des sorts : il met la
+ * vitesse à zéro ET met le coureur au repos, donc la piste ne défile plus et
+ * rien ne vient percuter. Un second mécanisme de gel n'aurait fait que doubler
+ * celui-là — avec ses propres oublis.
+ */
+function figerTuto(e: EtapeTuto, rang: string) {
+  tutoVitesse = speed
+  gele = true
+  tutoTitreEl.textContent = e.titre
+  tutoTexteEl.textContent = e.texte
+  tutoDoigtEl.textContent = e.doigt
+  tutoClavierEl.textContent = e.clavier
+  tutoEtapeEl.textContent = rang
+  tutoAttend = e.attend
+  // 🔒 Les lignes s'ouvrent à l'étape qui les enseigne, et ne se referment plus.
+  if (e.ouvreLesLignes) tutoLignes = true
+  /*
+   * 📜 Le rouleau de l'étape arrive EN MAIN avec la fiche — sauf s'il y est
+   * déjà. C'est ce qui rend la jarre sans échec : brisée ou percutée, elle l'a
+   * donné ; esquivée, c'est ici qu'on le reçoit. Le déroulé « machine à sous »
+   * joue sous la fiche : on voit le parchemin apparaître pendant qu'on lit.
+   */
+  if (e.donne && !slots.includes(e.donne)) gagneParchemin(e.donne)
+  // ⚔️ Un rival entre en scène, devant. Il est figé avec le monde (cf. la boucle).
+  if (e.rival !== undefined) poserRivalTuto(e.rival)
+  /*
+   * ⚠️ La fiche ne capte le doigt QUE si elle attend un tap. Sinon elle
+   * avalerait le swipe qu'elle vient de demander, et le joueur glisserait dans
+   * le vide en se croyant maladroit.
+   */
+  tutoEl.classList.toggle('tape', tutoAttend === 'tap')
+  tutoEl.classList.remove('hidden')
+}
+
+/*
+ * 👆 Les étapes qui n'attendent pas de geste se passent en touchant la fiche.
+ *
+ * ⚠️ L'écouteur est posé UNE FOIS, ici, et non à chaque affichage : en
+ * rattacher un par fiche en aurait empilé cinq par tutoriel, et le second
+ * tutoriel de la session aurait sauté deux étapes d'un seul doigt.
+ */
+tutoEl.addEventListener('click', () => {
+  if (tutoAttend === 'tap') reprendreTuto()
+})
+
+/** ▶️ Le geste est fait : on relâche et on passe à la fiche suivante. */
+function reprendreTuto() {
+  tutoEl.classList.add('hidden')
+  tutoEl.classList.remove('tape')
+  tutoAttend = null
+  gele = false
+  // 🏃 On rend l’élan : le geste qui vient de relâcher la fiche doit PORTER.
+  speed = tutoVitesse
+  /*
+   * ⚠️ La fiche du départ n'est PAS une étape du parcours : elle vit dans
+   * l'état « départ », avant le premier mètre. L'incrémenter ici ferait sauter
+   * « ⛩️ Bienvenue », et le tutoriel commencerait par sa deuxième page.
+   */
+  if (!tutoDepartVu) {
+    tutoDepartVu = true
+    return
+  }
+  /*
+   * ⚔️ La riposte part À LA REPRISE, pas à l'ouverture : encaissée sous la
+   * fiche, à l'arrêt, elle ne se sentirait pas. On la prend en courant.
+   */
+  const e = ETAPES[etapeTuto]
+  if (e?.riposte && bots[0].actif) subirSort(e.riposte, bots[0])
+  etapeTuto++
+}
+
+/**
+ * Le geste du joueur, pendant une fiche.
+ *
+ * ⚠️ On ne bloque PAS les autres gestes : swiper vers le bas quand la fiche
+ * demande un saut fait bien glisser le coureur, sur place. C'est voulu — on
+ * essaie, on voit ce que ça fait, et rien n'est cassé. Seul le bon geste
+ * relâche la course.
+ */
+function tutoGeste(quoi: GesteTuto) {
+  if (!tutoAttend) return
+  if (tutoAttend === quoi || (tutoAttend === 'tap' && quoi !== 'tap')) reprendreTuto()
+}
+
+/**
+ * ⚔️ Le rival de la leçon des sorts entre en scène, `ecart` mètres devant.
+ *
+ * Un bot ordinaire, pas un mannequin : il court, il trébuche sous le kunai, il
+ * répond avec les mêmes armes — exactement ce que feront les deux du pont. Un
+ * pantin immobile apprendrait des effets qu'on ne reverra jamais en course.
+ *
+ * ⚠️ Sur la ligne du MILIEU, quelle que soit la nôtre. Vu dans une fenêtre
+ * étroite : posé sur la ligne voisine, il courait au ras du bord droit de
+ * l'écran, à moitié coupé — on lisait « Hana +14 m » en haut sans voir Hana.
+ * Au milieu, il reste dans l'axe de la piste sur tous les écrans.
+ *
+ * On ne le rattrape pas pour autant avant sa riposte : mesuré en partant à
+ * 25 m, l'écart ne tombait qu'à 6 m au plus près — d'où les 30 m de la fiche.
+ */
+function poserRivalTuto(ecart: number) {
+  const b = bots[0]
+  b.reset([], [], 1, 1)
+  b.distance = distance + ecart
+  // À NOTRE allure d'avant le gel : plus lent, on le rattraperait avant d'avoir
+  // lancé ; plus vif, il sortirait du champ avant la riposte.
+  b.speed = tutoVitesse
+  b.actif = true
+  majTetes()
+}
+
+/**
+ * 🌉 On passe de la neige au pont.
+ *
+ * Une VRAIE course d'entraînement : deux rivaux, une piste tirée au sort, plus
+ * une seule fiche. On vient de dire « à toi de courir » — il faut que ce soit
+ * vrai, sinon la promesse ne vaut rien.
+ */
+function passerAuPont() {
+  phaseTuto = 'pont'
+  tutoAttend = null
+  tutoEl.classList.add('hidden')
+  gele = false
+  startRace(Math.floor(Math.random() * 2 ** 31))
+  toast('🌉 Pont au clair de lune — à toi de courir !')
+}
+
+/**
+ * 🏁 La fin du tutoriel : une animation, pas un podium.
+ *
+ * ⚠️ Et RIEN n'est enregistré : ni record personnel, ni ligne au tableau des
+ * temps. On rejoue son tutoriel autant qu'on veut ; un classement qu'on
+ * remplit en répétant ses gammes ne classe plus rien.
+ */
+function finTuto() {
+  state = 'fini'
+  jouerBruit('victoire')
+  menu.showFin({
+    titre: 'Tu sais courir. Le reste, ça se gagne.',
+    joueurs: [],
+    canReplay: true,
+    canLobby: false,
+    anim: true,
+  })
+}
+
+function finInfini() {
+  if (state === 'fini') return // deux obstacles dans la même image ne tuent qu'une fois
+  state = 'fini'
+  const metres = Math.floor(distance)
+
+  /*
+   * ♾️ La distance entre au tableau des courses sans fin — le SIEN, pas celui
+   * des chronos : on y trie du plus grand au plus petit (cf. scores.ts).
+   *
+   * Le rang n'est annoncé que s'il existe : dire « 11ᵉ » quand la table n'en
+   * garde que dix serait un classement fantôme.
+   */
+  const { recordAvant, precedentes } = ajouterInfini({
+    metres,
+    nom: menu.settings.name || 'Guerrier anonyme',
+    fighter: menu.settings.fighter,
+    date: Date.now(),
+    pays: menu.settings.pays, // 🌍 le drapeau du jour, figé avec la distance
+    region: menu.settings.region,
+  })
+  const bat = metres > recordAvant
+  jouerBruit(bat ? 'victoire' : 'defaite')
+
+  /*
+   * ————— ♾️ Un relevé, pas un podium —————
+   *
+   * Un podium à trois marches suppose trois coureurs ; ici on court seul, et
+   * deux marches vides se liraient comme un abandon. On montre donc les seuls
+   * chiffres qui aient un sens en solitaire : ce qu'on vient de faire, le
+   * record, et les courses d'avant — de quoi voir si l'on progresse.
+   *
+   * ⚠️ Le record affiché est celui d'AVANT quand on vient de le battre : « tu
+   * as fait 1240, ton record est 1240 » n'apprendrait rien. On montre ce qui a
+   * été dépassé, ce qui est toute la nouvelle.
+   */
+  const resume = [
+    { label: 'Cette course', valeur: `${metres} m`, fort: true },
+    {
+      label: bat ? 'Ancien record' : 'Ton record',
+      valeur: `${bat ? recordAvant : Math.max(recordAvant, metres)} m`,
+    },
+    ...precedentes.map((p, i) => ({
+      label: i === 0 ? 'Course précédente' : 'Celle d\'avant',
+      valeur: `${p.metres} m`,
+    })),
+  ]
+
+  menu.showFin({
+    titre: bat
+      ? `🔥 Rattrapé — mais c'est ton RECORD&nbsp;!`
+      : `🔥 Les flammes t'ont rattrapé`,
+    joueurs: [],
+    canReplay: true,
+    canLobby: false,
+    resume,
+  })
+}
+
 /** Lance une course. En ligne, la graine vient du serveur : même piste pour les deux ! */
 function startRace(seed: number) {
   // Le décompte fait déjà partie de la course : la piste démarre avec lui.
@@ -2331,9 +3210,19 @@ function startRace(seed: number) {
   // On aligne joueur + bots sur la MÊME ligne, répartis de gauche à droite sur
   // les 3 voies (le joueur à gauche, les bots vers la droite). En duel, c'est le
   // serveur qui donne la place ; ici on ne gère que la grille solo.
-  const nbCoureurs = 1 + nbBots
+  // ♾️ Seul sur la piste en infini : la grille n'a qu'un coureur, donc le milieu.
+  const nbCoureurs = modeInfini ? 1 : 1 + nbBots
   const voieDe = (k: number) => (nbCoureurs === 1 ? 1 : Math.round((k / (nbCoureurs - 1)) * 2))
-  player.reset(online ? net.myStartLane : voieDe(0))
+  /*
+   * 🎓 AU MILIEU, TOUJOURS, pendant le tutoriel.
+   *
+   * ⚠️ La grille répartit les coureurs de gauche à droite, et le tutoriel
+   * annonce deux rivaux dès son premier temps : `voieDe(0)` plaçait donc le
+   * joueur SUR LA LIGNE DE GAUCHE, alors qu'on lui pose ses obstacles au
+   * centre et qu'on lui interdit encore de changer de ligne. Il regardait
+   * passer la leçon à côté de lui.
+   */
+  player.reset(modeTuto ? 1 : online ? net.myStartLane : voieDe(0))
   // Les avatars des rivaux sont (re)placés par syncRivals dès la 1re position
   // reçue ; ici on repart d'une table propre en solo, et on garde les rivaux
   // déjà connus du lobby en ligne.
@@ -2343,7 +3232,52 @@ function startRace(seed: number) {
   recolte.hisui = 0
   // 🏋️ Les pots verts n'existent qu'EN LIGNE : ils donnent de la monnaie, et
   // l'entraînement se relance seul, à volonté. Voir buildJarrePlan.
-  track.reset(COURSE_LENGTH, seed, online)
+  /*
+   * 🟢 Les pots verts existent EN LIGNE et en COURSE SANS FIN.
+   *
+   * Ils étaient réservés au multi parce que l'entraînement se relance à
+   * volonté : on y aurait moissonné en boucle. La course sans fin, elle, se paie
+   * en distance — pour toucher le tronçon suivant il faut vraiment y survivre.
+   */
+  /*
+   * 🎓 LA NEIGE DU TUTORIEL EST UNE PISTE ÉCRITE À LA MAIN.
+   *
+   * Nue — ni jarres, ni rouleaux, ni plateformes, ni murs latéraux — et son
+   * décor est FORCÉ. Un tirage, même heureux, ne peut pas promettre « un seul
+   * obstacle à la fois, dans cet ordre » ; et un décor qui change au milieu
+   * d'une explication distrait de ce qu'on explique.
+   *
+   * ⚠️ Le second temps, lui, est une VRAIE course : piste tirée au sort comme
+   * partout ailleurs, seul le décor reste choisi. On vient de dire « à toi de
+   * courir » — ce serait mentir que de lui donner un parcours sur mesure.
+   */
+  if (modeTuto) {
+    const neige = phaseTuto === 'neige'
+    track.reset(COURSE_LENGTH, seed, false, false, {
+      biome: neige ? BIOME_NEIGE : BIOME_PONT,
+      plan: neige ? PLAN_NEIGE : undefined,
+      plateformes: neige ? PLATEFORMES_NEIGE : undefined,
+      murs: neige ? MURS_NEIGE : undefined,
+      jarres: neige ? JARRES_NEIGE : undefined,
+      nu: neige,
+    })
+  } else {
+    track.reset(COURSE_LENGTH, seed, online || modeInfini, modeInfini)
+  }
+  /*
+   * 🎨 LE TERRAIN REVIENT, ET LE COUREUR AVEC LUI.
+   *
+   * Au menu, la scène ne montre qu'un fond de couleur : `setTerrain(false)` y
+   * laisse le décor faire semblant de ne pas exister. Il faut donc les deux
+   * reminders ici — le terrain ET le coureur, qui flottait au-dessus du vide
+   * depuis qu'on avait retiré le sol sous lui.
+   *
+   * ⚠️ Les deux ensemble, jamais l'un sans l'autre : un coureur seul sur un fond
+   * de couleur se lit comme un bug d'affichage, et un terrain sans coureur se lit
+   * comme une piste abandonnée. C'est le même couple qu'au menu.
+   */
+  track.setTerrain(true)
+  player.mesh.visible = true
   time = 0
   distance = 0
   speed = 0
@@ -2362,6 +3296,12 @@ function startRace(seed: number) {
   ventFin = 0
   kusarigamaFin = 0
   armure = 0
+  // ♾️ Le droit à l'erreur repart entier à chaque partie, et le feu recule.
+  degats = 0
+  lourdeur = 0 // 🏺 on repart léger
+  dernierTroncon = 0 // ♾️ la carte repart du premier tour
+  majJarres()
+  majBrasier()
   grueFin = 0
   miroirFin = 0
   fumigeneFin = 0
@@ -2392,6 +3332,34 @@ function startRace(seed: number) {
   lueurJoueur.visible = false
   lueurRival.visible = false
   hideSpark()
+
+  /*
+   * ————— 🐛 CE QUI SURVIVAIT D'UNE COURSE À L'AUTRE —————
+   *
+   * Ces trois-là se comparent au chrono de la course, qui repart à zéro — mais
+   * eux gardaient la valeur de la course PRÉCÉDENTE. Le « rejouer » de l'écran
+   * de fin ne repasse pas par le menu, donc rien ne les nettoyait.
+   *
+   * ⚠️ `escaladeT` était le plus grave, et il se jouait à la manette : il
+   * multiplie la vitesse par 0,16. Finir ou quitter dans la seconde qui suit
+   * une escalade — le cas normal en course sans fin, où l'on meurt souvent
+   * juste après — et la course suivante démarrait à 16 % de vitesse pendant
+   * plus d'une seconde. Le décompte n'y changeait rien : le minuteur ne
+   * s'écoule que dans l'état `course`, jamais pendant le 3-2-1.
+   *
+   * ⚠️ `boomFin` laissait l'explosion du kunai à l'écran. Pire qu'une simple
+   * rémanence : le facteur `(boomFin - time) / BOOM_DUREE` valait alors des
+   * dizaines au lieu de descendre de 1 à 0, donc une ÉCHELLE NÉGATIVE et une
+   * opacité saturée — une sphère retournée, opaque, plantée dans le décor.
+   *
+   * ⚠️ `chaineToastT` retenait le message « clouté au sol » pendant tout le
+   * temps déjà écoulé à la course d'avant. Un avertissement qu'on ne voit pas
+   * est pire qu'absent : le joueur subit l'effet sans savoir ce qui le frappe.
+   */
+  escaladeT = 0
+  boomFin = 0
+  boomMesh.visible = false
+  chaineToastT = 0
   fumeeEl.classList.remove('show')
   canvas.classList.remove('poison')
   // 🌸💥💨 Les effets de course repartent à zéro : cerisier au départ, pétales
@@ -2427,7 +3395,11 @@ function startRace(seed: number) {
   const rangees = construireRangees(track.obstaclesPrevus())
   const rouleaux = track.parcheminsPrevus()
   bots.forEach((b, i) => {
-    b.actif = !online && i < nbBots
+    // ♾️ Pas de rivaux en course sans fin : on court contre les flammes.
+    // 🎓 ❄️ Personne au départ sur la neige : on y apprend seul, sans rien qui
+    // double ni qui distraie. Un seul rival y entre, pour la leçon des sorts
+    // (cf. poserRivalTuto) ; les deux de la course n'apparaissent qu'au pont.
+    b.actif = !online && !modeInfini && (!modeTuto || phaseTuto === 'pont') && i < nbBots
     // Graine dérivée : chaque rival tire ses fautes ailleurs dans la suite,
     // sinon les 4 rateraient exactement les mêmes obstacles au même endroit.
     // Le joueur est l'indice 0 de la grille, les bots suivent (voie répartie).
@@ -2442,12 +3414,16 @@ function startRace(seed: number) {
   state = 'depart'
   shadersPrets = false // ⚡ la piste va être repeuplée : on recompile au décompte
   menu.hide()
+  // ⏸ Le bouton n'a de sens qu'en course : il apparaît avec elle.
+  btnPauseEl.classList.remove('hidden')
+  ouvrirPause(false)
   updateMeLabel()
   countEl.classList.add('show')
   // Le départ canon : la jauge apparaît dans les 3 dernières secondes (cf. boucle)
   sprintEl.classList.add('hidden')
   sprintLabelEl.textContent = '🚀 DÉPART CANON'
   sprintFillEl.style.width = '0%'
+  oublierHud() // le HUD repart de zéro : le cache ne doit rien retenir
   progressbarEl.classList.remove('hidden')
   progressEl.style.height = '0%'
   coureurMoi.wrap.style.bottom = '0%'
@@ -2484,6 +3460,11 @@ function classement(): string {
 }
 
 function crossFinishLine() {
+  // 🎓 Le tutoriel a sa propre fin : ni podium, ni record, ni ligne au tableau.
+  if (modeTuto) {
+    finTuto()
+    return
+  }
   player.mesh.visible = true // au cas où on franchit la ligne en plein clignotement
   sprintEl.classList.add('hidden')
   gapEl.classList.add('hidden')
@@ -2507,6 +3488,10 @@ function crossFinishLine() {
       mode: 'ligne',
       rivaux: rivals.size,
       date: Date.now(),
+      // 🌍 Figé avec le temps : changer de pays plus tard ne réécrit pas
+      // l'histoire des courses déjà couponnées.
+      pays: menu.settings.pays,
+      region: menu.settings.region, // 🏞️ figée avec le temps, comme le pays
     })
     const restants = [...rivals.values()].filter((r) => !r.finished).length
     menu.showStatus(
@@ -2543,6 +3528,8 @@ function crossFinishLine() {
     mode: 'solo',
     rivaux: bots.filter((b) => b.actif).length,
     date: Date.now(),
+    pays: menu.settings.pays, // 🌍 le drapeau du jour, figé avec le temps
+    region: menu.settings.region,
   })
   const rangLine = rang > 0 ? `<br>🏆 ${rang}ᵉ meilleur temps` : ''
 
@@ -2642,8 +3629,17 @@ const net = new Net({
   },
   onCountdown(seed) {
     online = true
+    /*
+     * ⚠️ ON NE PART PAS TOUT DE SUITE. Le décompte se joue en deux temps : on
+     * patiente d'abord au SALON, et l'on ne rejoint la grille que pour les
+     * dernières secondes (cf. PISTE_MS). On retient donc la graine, et c'est la
+     * boucle de jeu qui déclenchera le départ à l'heure.
+     *
+     * Basculer ici, comme on le faisait, envoyait sur la piste à la seconde même
+     * où l'hôte lançait : on n'avait pas le temps de voir qui courait.
+     */
+    departImminent = seed
     toast('⚔️ La course commence !')
-    startRace(seed)
   },
   onGo() {
     raceGo = true
@@ -2730,12 +3726,32 @@ const identity = () => ({
   // skin : sans ses couleurs, les autres ne verraient qu'un corps generique.
   skin: menu.settings.fighter === PERSO_ID ? skinEnTexte(menu.settings.custom) : '',
   token: monJeton(),
+  // 🌍 D’où l’on se déclare : le classement mondial pourra s’y filtrer.
+  pays: menu.settings.pays,
+  region: menu.settings.region,
 })
 
 const menu = new Menu({
   onSolo() {
     online = false
+    modeInfini = false
     menu.showBotPick()
+  },
+  /**
+   * ♾️ La course sans fin part TOUT DE SUITE.
+   *
+   * Pas d'écran de choix : il n'y a ni rivaux à doser ni longueur à régler.
+   * Passer par la fiche des bots pour n'y rien décider ferait un détour que le
+   * joueur devrait refaire à chaque partie — or c'est un mode où l'on
+   * recommence beaucoup.
+   */
+  onTuto() {
+    demarrerTuto()
+  },
+  onInfini() {
+    online = false
+    modeInfini = true
+    startRace(Math.floor(Math.random() * 2 ** 31))
   },
   onOnline() {
     // Plus de recherche 1v1 : on ouvre l'accueil des salons (créer / rejoindre).
@@ -2780,6 +3796,17 @@ const menu = new Menu({
    * ferait courir le départ après un salon qui n'existe pas encore.
    */
   onReplay() {
+    /*
+     * 🎓 Rejouer un tutoriel relance le TUTORIEL, depuis la neige.
+     *
+     * ⚠️ Sans ce cas, `startRace` repartait sur la piste du moment — donc au
+     * PONT, sans une seule explication. Le bouton disait « rejouer » et l'on
+     * retombait au milieu de la seconde moitié, sans savoir ce qu'on avait raté.
+     */
+    if (modeTuto) {
+      demarrerTuto()
+      return
+    }
     if (!online) {
       // 🏋️ Une NOUVELLE graine, comme au bouton « EN PISTE » : rejouer la même
       // piste par cœur ne serait plus de l'entraînement. Le nombre de rivaux,
@@ -2831,9 +3858,16 @@ const menu = new Menu({
   // ————— La boutique —————
   onBoutique() {
     menu.showBoutique()
-    // On ouvre TOUT DE SUITE avec ce qu'on a déjà, puis on rafraîchit : ouvrir
-    // un écran vide en attendant le réseau donne l'impression que ça rame.
-    menu.setBoutique(mesArticles())
+    /*
+     * ⚠️ ON N'OUVRE AVEC LE CACHE QUE S'IL Y A QUELQUE CHOSE DEDANS.
+     *
+     * Le cache est vide tant que le catalogue n'a jamais été chargé. Le passer
+     * quand même affichait « aucun article à vendre » pendant la fraction de
+     * seconde de l'appel réseau — puis « indisponible ». Deux messages, dans
+     * l'ordre, pour une seule panne : le joueur voit le jeu se contredire.
+     */
+    const connues = mesArticles()
+    if (connues.length > 0) menu.setBoutique(connues)
     void chargerBoutique().then((articles) => {
       menu.setBoutique(articles)
       majAffichageBourse()
@@ -2953,11 +3987,13 @@ async function majBourse() {
 
 /** Reflète l'état du compte dans son écran. */
 function majCompte() {
-  menu.setCompte({
+menu.setCompte({
     anonyme: estAnonyme(),
     email: monEmail(),
     googleDispo: googleActif(),
     connecte: monProfil() !== null,
+    comptesCasses: comptesCasses(),
+    raison: raisonServeur(),
   })
 }
 
@@ -2979,6 +4015,39 @@ void connecter().then(async () => {
   }
 })
 
+
+/* ————— ⏸ Le bouton de pause et ses deux issues ————— */
+/*
+ * ⚠️ Le toucher s'ARRÊTE sur le bouton, il ne redescend pas sur la piste.
+ *
+ * Les gestes de jeu sont écoutés sur `document.body` : sans ces trois lignes, un
+ * doigt posé sur la pause y remonterait aussi, et serait compté comme un tap —
+ * deux appuis rapprochés sur le bouton auraient lancé un SORT en même temps
+ * qu'ils ouvraient le voile.
+ */
+for (const ev of ['touchstart', 'touchend', 'pointerdown']) {
+  btnPauseEl.addEventListener(ev, (e) => e.stopPropagation())
+}
+btnPauseEl.addEventListener('click', () => {
+  jouerBruit('clic')
+  ouvrirPause(true)
+})
+btnReprendreEl.addEventListener('click', () => {
+  jouerBruit('clic')
+  reprendre()
+})
+btnQuitterPartieEl.addEventListener('click', () => {
+  jouerBruit('clic')
+  ouvrirPause(false)
+  /*
+   * ⚠️ ON PRÉVIENT LE SERVEUR AVANT DE PARTIR. Sans `leave`, le salon nous
+   * garderait en course : les autres attendraient un coureur qui ne franchira
+   * jamais la ligne, et le classement resterait suspendu.
+   */
+  if (online) net.leave()
+  clearRivals()
+  backToMenu()
+})
 btnGo.addEventListener('click', () => {
   online = false
   startRace(Math.floor(Math.random() * 2 ** 31))
@@ -2997,7 +4066,13 @@ document.getElementById('overlay')?.addEventListener('click', (e) => {
 
 applyQuality(menu.settings.quality)
 updateMeLabel()
-menu.showTitle()
+/*
+ * 👋 Le premier écran : « première fois ? » pour qui n'y a jamais répondu sur
+ * cet appareil, le titre pour les autres. Le nouveau venu qui dit « oui » part
+ * droit au tutoriel — sans passer par un menu de cinq portes dont il ne sait
+ * encore rien.
+ */
+menu.accueillir()
 
 // La musique des menus attend le premier geste du joueur : les navigateurs
 // interdisent le son avant. Elle démarrera donc à son premier clic (cf. audio.ts).
@@ -3015,6 +4090,9 @@ new Input(document.body, {
   // et comme une jarre garantit une ligne sans obstacle, s'y jeter est sûr.
   left: () => {
     if (state !== 'course') return
+    tutoGeste('ligne')
+    // 🔒 Avant la leçon des lignes, on ne dérive pas : voir `tutoLignes`.
+    if (modeTuto && phaseTuto === 'neige' && !tutoLignes) return
     /*
      * ————— Collé à une paroi, aucun swipe ne change de ligne —————
      * Vers la paroi OPPOSÉE (ici : mur à droite, swipe à gauche) on s'en
@@ -3057,6 +4135,8 @@ new Input(document.body, {
   },
   right: () => {
     if (state !== 'course') return
+    tutoGeste('ligne')
+    if (modeTuto && phaseTuto === 'neige' && !tutoLignes) return
     // Symétrique de `left` : sur une paroi, on s'en détache ou l'on ne fait
     // rien — jamais de changement de ligne en douce (cf. le commentaire là-haut).
     if (player.surMur !== 0) {
@@ -3076,6 +4156,7 @@ new Input(document.body, {
   },
   jump: () => {
     if (state !== 'course') return
+    tutoGeste('saut')
     // Sur la paroi, sauter c'est s'en détacher — elle nous relance en l'air
     if (player.surMur !== 0) return player.lacheMur()
     // ⛓️ Entravé : les chaînes tombent au sol et t'y retiennent. Le ×0,7 seul
@@ -3099,19 +4180,89 @@ new Input(document.body, {
   },
   slide: () => {
     if (state !== 'course') return
+    tutoGeste('glissade')
     if (player.surMur !== 0) return // on ne s'accroupit pas sur une paroi
     donneCoup()
     const d = player.slide()
     if (d > 0) jouerBruit('glissade')
     if (online && d > 0) net.sendAction({ t: 'slide', d })
   },
-  spell: () => state === 'course' && lancerParchemin(),
+  spell: () => {
+    if (state !== 'course') return
+    /*
+     * 🎓 Une fiche « sort » ne se relâche que si un rouleau est VRAIMENT parti.
+     *
+     * On compte la main avant et après plutôt que de faire rendre un booléen à
+     * `lancerParchemin` : chacune de ses sorties (trêve, sprint, rouleau rendu
+     * faute de mur…) aurait dû dire vrai ou faux, et la première oubliée aurait
+     * menti. La main, elle, ne ment pas — un rouleau rendu y revient.
+     */
+    const enMain = slots.length
+    lancerParchemin()
+    if (slots.length < enMain) tutoGeste('sort')
+  },
   // On horodate chaque coup : la boucle de jeu en déduit la cadence.
   // Horloge de la page (pas le chrono de course) : le chrono est figé à 0
   // pendant le décompte, or le DÉPART CANON se martèle pendant le décompte !
-  sprint: () => sprintTaps.push(performance.now() / 1000),
+  sprint: () => {
+    /*
+     * ————— 🎓 🚀 LA FICHE DU DÉPART SE FERME AUSSI PAR ICI —————
+     *
+     * ⚠️ Et il le FAUT : pendant le décompte, `isSprint()` est vrai, donc
+     * `input.ts` détourne Espace, Entrée, le clic et le tap vers CE guichet et
+     * s'arrête là. Le saut n'est jamais atteint, donc `tutoGeste` non plus.
+     *
+     * Mesuré : la fiche « Le départ canon » annonçait « Espace ou clic » et
+     * Espace ne faisait rien. Une fiche qui ment sur sa propre touche est pire
+     * qu'une fiche muette — on croit le jeu cassé, pas soi.
+     */
+    tutoGeste('tap')
+    sprintTaps.push(performance.now() / 1000)
+  },
   isSprint: inSprintZone,
+  // ⏸ Le verrou unique : tant qu'il est levé, aucun geste ne parvient au jeu.
+  bloque: () => enPause,
+  /*
+   * ⏸ T bascule la pause, dans les deux sens.
+   *
+   * ⚠️ On lit le VOILE, pas `enPause` : en ligne le voile s'ouvre sans rien
+   * figer, donc `enPause` y reste faux. Se fier à lui rouvrirait le voile à
+   * chaque appui au lieu de le refermer — la touche ne servirait à rien
+   * précisément là où la souris est la plus loin.
+   */
+  // Refermer le voile au clavier, c'est REPRENDRE : même décompte qu'au bouton.
+  pause: () => (pauseEl.classList.contains('hidden') ? ouvrirPause(true) : reprendre()),
 })
+
+/*
+ * ————— 🖊️ LE HUD NE SE RÉÉCRIT QUE QUAND IL CHANGE —————
+ *
+ * Écrire dans le DOM invalide la mise en page de l'élément — y compris quand
+ * on y remet EXACTEMENT ce qu'il portait déjà. Or le chrono s'affiche au
+ * dixième de seconde : il ne change que 10 fois par seconde, et on l'écrivait
+ * 60. Cinq écritures sur six ne servaient à rien, et la jauge, les mètres et
+ * l'écart au rival étaient dans le même cas.
+ *
+ * Une variable par élément plutôt qu'une `Map` : la consulter coûterait plus
+ * cher que l'écriture qu'on évite.
+ */
+let hudScore = ''
+let hudCount = ''
+let hudGap = ''
+let hudProgress = ''
+let hudSprint = ''
+let hudVitesse = ''
+/*
+ * ⚠️ ET ON OUBLIE TOUT ENTRE DEUX COURSES.
+ *
+ * Sans ça, le cache mentirait : une nouvelle course commence à « 0.0 s », et
+ * si la précédente s'était terminée sur cette valeur, on sauterait l'écriture
+ * — l'écran garderait alors le chrono de la course d'avant. Un cache doit être
+ * vidé quand ce qu'il décrit peut changer sous lui.
+ */
+function oublierHud() {
+  hudScore = hudCount = hudGap = hudProgress = hudSprint = hudVitesse = '\u0000'
+}
 
 // ————— La boucle de jeu (60 fois par seconde) —————
 const timer = new THREE.Timer()
@@ -3119,9 +4270,65 @@ const timer = new THREE.Timer()
 function tick(now?: number) {
   requestAnimationFrame(tick)
   timer.update(now)
-  const dt = Math.min(timer.getDelta(), 0.05) // temps écoulé depuis la dernière image
+  /*
+   * ⏸ En pause, le temps ne passe plus.
+   *
+   * ⚠️ On CONSOMME quand même le delta (`getDelta` remet le compteur à zéro),
+   * puis on le jette. Sans ça, il s'accumulerait pendant toute la pause et la
+   * reprise avalerait d'un coup les secondes écoulées — le coureur ferait un
+   * bond de plusieurs mètres à travers les obstacles.
+   */
+  const ecoule = Math.min(timer.getDelta(), 0.05) // temps écoulé depuis la dernière image
+  if (repriseActive) avancerReprise(ecoule) // ⏳ peut lever la pause à cette image même
+  const dt = enPause ? 0 : ecoule
+
+  /*
+   * ————— ⏳ Le salon avant la grille —————
+   *
+   * Une course est lancée mais on patiente encore au salon. On y reste jusqu'à
+   * ce qu'il ne reste plus que `PISTE_MS` avant le GO, puis on rejoint la piste.
+   *
+   * ⚠️ Le repli sans horloge : si la synchronisation n'a pas abouti, on part
+   * TOUT DE SUITE plutôt que d'attendre un instant qu'on ne sait pas calculer.
+   * Rester bloqué au salon pendant que les autres courent serait bien pire que
+   * quelques secondes de grille en trop.
+   */
+  if (departImminent !== null) {
+    const pret = net.startAt > 0 && net.clockReady
+    const resteMs = pret ? net.startAt - net.serverNow() : 0
+    if (!pret || resteMs <= PISTE_MS) {
+      const graine = departImminent
+      departImminent = null
+      menu.setDepartSalon(null)
+      startRace(graine)
+    } else {
+      // Le décompte du salon : on montre les secondes qui restent AVANT la
+      // grille, pas avant le GO. Annoncer 10 puis repartir de 4 sur la piste
+      // se lirait comme un bug.
+      menu.setDepartSalon(Math.ceil((resteMs - PISTE_MS) / 1000))
+    }
+  }
 
   if (state === 'depart') {
+    /*
+     * ————— 🎓 🚀 LA FICHE DU DÉPART CANON —————
+     *
+     * C'est le SEUL moment où l'on peut l'expliquer. Le départ canon se joue
+     * pendant le 3-2-1 : dit après, il est déjà passé ; dit en pleine course,
+     * il parle d'un instant qu'on ne reverra qu'à la partie suivante.
+     *
+     * ⚠️ Le décompte ATTEND. Sans le `return`, il s'écoulerait derrière la
+     * fiche : on lirait « martèle pendant le décompte » et l'on relèverait la
+     * tête sur un GO déjà parti.
+     */
+    if (modeTuto && !tutoDepartVu) {
+      if (!tutoAttend) {
+        figerTuto(DEPART, 'Avant de partir')
+        return
+      }
+      return // la fiche est là : le décompte ne bouge pas
+    }
+
     // 3… 2… 1… GO ! En duel, le départ est PROGRAMMÉ à une heure serveur
     // précise (startAt) : les deux téléphones tirent au même instant absolu,
     // quel que soit leur ping. (Avant, chacun partait à la réception du
@@ -3136,7 +4343,11 @@ function tick(now?: number) {
     // serveur pose. Le plafond à 10 n'est qu'un garde-fou d'affichage au cas où
     // une horloge mal synchronisée renverrait un écart absurde.
     const chiffre = countdown > 0 ? Math.min(10, Math.ceil(countdown)) : 0
-    countEl.textContent = countdown > 0 ? `${chiffre}` : 'GO !'
+    const mot = countdown > 0 ? `${chiffre}` : 'GO !'
+    if (mot !== hudCount) {
+      hudCount = mot
+      countEl.textContent = mot
+    }
 
     // Un bip par seconde égrenée, mais seulement dans les 3 dernières : sur un
     // décompte de salon, biper dès le début serait harassant.
@@ -3146,17 +4357,29 @@ function tick(now?: number) {
       dernierChiffre = chiffre
     }
 
-    // ————— Le DÉPART CANON : marteler dans les 3 dernières secondes —————
-    // Pas plus tôt : sur le décompte d'un salon, marteler dès le début serait
-    // épuisant et sans intérêt. La jauge n'apparaît que dans la ligne droite.
-    const canon = countdown <= 3.2
+    /*
+     * ————— Le DÉPART CANON : marteler dans les 3 dernières secondes —————
+     * Pas plus tôt : sur le décompte d'un salon, marteler dès le début serait
+     * épuisant et sans intérêt. La jauge n'apparaît que dans la ligne droite.
+     *
+     * ♾️ PAS EN COURSE SANS FIN. Le départ canon départage deux coureurs sur
+     * quelques dixièmes — or ici on court seul, contre les flammes. Gagner 0,3 s
+     * sur personne ne rapporte rien, et demander de marteler l'écran avant
+     * CHAQUE partie d'un mode où l'on recommence beaucoup n'est plus un choix
+     * tactique : c'est une corvée à l'entrée.
+     */
+    const canon = countdown <= 3.2 && !modeInfini
     sprintEl.classList.toggle('hidden', !canon)
     const pnow = performance.now() / 1000
     sprintTaps = sprintTaps.filter((t) => pnow - t < SPRINT_WINDOW)
     if (canon) {
       const startRate = sprintTaps.length / SPRINT_WINDOW
       sprintCharge += (Math.min(1, startRate / SPRINT_FULL_RATE) - sprintCharge) * Math.min(1, dt * 8)
-      sprintFillEl.style.width = `${sprintCharge * 100}%`
+      const jauge = `${(sprintCharge * 100).toFixed(1)}%`
+      if (jauge !== hudSprint) {
+        hudSprint = jauge
+        sprintFillEl.style.width = jauge
+      }
     }
 
     // Le GO : à l'heure programmée en duel (petit temps d'affichage du
@@ -3169,10 +4392,17 @@ function tick(now?: number) {
     if (ready) {
       countEl.classList.remove('show')
       state = 'course'
-      // La jauge convertit le martèlement en vitesse initiale : à fond, on
-      // part directement à la vitesse de croisière (≈ 0,3 s de gagnées) —
-      // toujours moins qu'un trébuchement : ça départage, ça ne décide pas.
-      speed = 12 + 10 * sprintCharge
+      /*
+       * La jauge convertit le martèlement en vitesse initiale : à fond, on part
+       * directement à la vitesse de croisière (≈ 0,3 s de gagnées) — toujours
+       * moins qu'un trébuchement : ça départage, ça ne décide pas.
+       *
+       * ♾️ Sans départ canon, on part À FOND. Laisser 12 punirait le joueur
+       * pour un mécanisme qu'on lui a RETIRÉ, et il passerait ses premières
+       * secondes à rattraper une lenteur qu'il ne pouvait pas éviter. Il n'y a
+       * d'ailleurs personne à départager : c'est le meilleur départ, pour tous.
+       */
+      speed = modeInfini ? 22 : 12 + 10 * sprintCharge
       player.auRepos = false // 🧍→🏃 fin de l'attente, la foulée reprend
       if (sprintCharge > 0.75) toast('🚀 Départ canon !')
       if (online)
@@ -3202,6 +4432,7 @@ function tick(now?: number) {
     // 🌸 Les pétales tombent pendant tout le décompte (monde immobile : dz = 0)
     petalesActifs = true
     updateEffets(dt, 0)
+    scrollImage = 0
 
     /*
      * La piste doit vivre PENDANT le décompte, à vitesse nulle.
@@ -3284,7 +4515,9 @@ function tick(now?: number) {
     aspiEl.classList.toggle('hidden', aspiCharge < 0.25)
 
     // La vitesse de croisière augmente au fil de la course…
-    let cruise = 22 + 8 * (distance / COURSE_LENGTH)
+    let cruise = 22 + 8 * avancement()
+    // 🏺 …les jarres encaissées la rabotent, et ça ne s'en va qu'au thé…
+    cruise *= facteurLourdeur()
     // …la course propre et le sillage la portent dans le corps de course…
     cruise *= 1 + LIGNE_BOOST * ligneCharge + ASPI_BOOST * aspiCharge
     // …le martèlement la pousse encore un peu dans les derniers mètres…
@@ -3327,7 +4560,9 @@ function tick(now?: number) {
     // Chaque rival court sa propre course, sans jamais toucher à la nôtre
     bots.forEach((b) => {
       if (!b.actif) return
-      if (b.avance(dt, time, COURSE_LENGTH)) toast(`⛩️ ${b.profil.nom} a franchi le torii !`)
+      // 🧪🎓 Figé avec le monde. Sans ça, le rival d'une fiche du tuto filerait
+      // pendant qu'on lit, et le kunai de la leçon partirait vers l'horizon.
+      if (b.avance(gele ? 0 : dt, time, COURSE_LENGTH)) toast(`⛩️ ${b.profil.nom} a franchi le torii !`)
       b.placer(dt, distance)
 
       // Ses parchemins. Un sort offensif part sur celui qui le précède — le
@@ -3415,6 +4650,10 @@ function tick(now?: number) {
       const rivalTouche = [...rivals.values()]
         .filter(
           (r) =>
+            // 👻 Pas un déconnecté : on échangerait sa place avec un joueur
+            // parti, et l'on se retrouverait téléporté sur une position figée
+            // pendant que lui ne reçoit rien.
+            r.connecte &&
             r.opp.currentLane === portail!.lane &&
             r.opp.distanceNow > lo &&
             r.opp.distanceNow <= hi
@@ -3659,12 +4898,17 @@ function tick(now?: number) {
     let vitesseInten = 0
     if (sprinting) vitesseInten = 0.3 + 0.7 * sprintCharge
     if (dashing) vitesseInten = Math.max(vitesseInten, 0.9)
-    speedEl.style.opacity = `${vitesseInten}`
+    const opa = `${vitesseInten}`
+    if (opa !== hudVitesse) {
+      hudVitesse = opa
+      speedEl.style.opacity = opa
+    }
 
     // 🌸💥💨 On ne fait plus naître de pétales passé les 2,5 premières secondes ;
     // ceux déjà en l'air finissent de tomber pendant que le cerisier s'éloigne.
     petalesActifs = time < 2.5
-    updateEffets(dt, speed * dt)
+    scrollImage = speed * dt
+    updateEffets(dt, scrollImage)
     // 💨 Après que TOUT LE MONDE a bougé : qui vient de retomber au sol ?
     detecterAtterrissages()
 
@@ -3722,7 +4966,7 @@ function tick(now?: number) {
      * sprinterait sur la ligne de départ.
      */
     player.presse =
-      time < ventFin || distance >= COURSE_LENGTH - SPRINT_ZONE
+      time < ventFin || versLaFin()
     // 🧪 Banc d'essai figé : on se tient debout au lieu de pédaler sur place.
     // La foulée « repos » existe déjà pour la grille de départ, on la réutilise.
     player.auRepos = gele
@@ -3818,7 +5062,10 @@ function tick(now?: number) {
         flash()
         boom(new THREE.Vector3(player.mesh.position.x, 0.9, player.mesh.position.z)) // 💥
         jouerBruit('chute')
-        toast('💥 Trébuché !')
+        // ♾️ ICI, et nulle part ailleurs : c'est la seule branche où le coup
+        // est réellement encaissé. L'armure et l'escalade sont au-dessus.
+        if (modeInfini) encaisserCoup()
+        else toast('💥 Trébuché !')
         // Le rival doit le voir TOUT DE SUITE : sa version de nous ralentit
         // immédiatement (au lieu que son extrapolation nous fasse dépasser à tort)
         if (online) net.sendAction({ t: 'stumble', keep: player.grip })
@@ -3853,7 +5100,10 @@ function tick(now?: number) {
     // 🏺 Percuter une jarre : la poterie éclate et on accuse le choc. En vol
     // on passe au-dessus — une chaîne bien menée traverse la grappe sans
     // jamais rien percuter, c'est là sa récompense.
-    if (stumble <= 0 && player.surMur === 0 && track.heurteJarre(player.hitbox())) {
+    // ⚠️ Le test garde son court-circuit : `heurteJarre` BRISE la jarre qu'il
+    // touche, il ne doit donc pas être appelé quand on ne peut pas la heurter.
+    const heurt = stumble <= 0 && player.surMur === 0 ? track.heurteJarre(player.hitbox()) : null
+    if (heurt) {
       if (armure > 0) {
         armure = Math.max(0, armure - ARMURE_COUT_PETIT)
         stumble = 0.6
@@ -3864,9 +5114,32 @@ function tick(now?: number) {
         chaine = 0 // le choc casse l'enchaînement en cours
         jouerBruit('jarre') // la poterie éclate quand même
         jouerBruit('chute')
-        toast('🏺 Jarre percutée !')
+        /*
+         * ♾️ La lourdeur s'installe, et elle RESTE. Le choc lui-même se dissipe
+         * en une seconde ; ce qu'on emporte, c'est le poids — jusqu'au thé.
+         *
+         * ⚠️ Ça ne compte PAS dans les cinq coups. Une jarre n'est pas un
+         * obstacle : elle se contourne sans rien lire, et la faire compter
+         * doublerait sa punition tout en rendant la règle des cinq impossible à
+         * énoncer simplement.
+         */
+        if (modeInfini) {
+          lourdeur++
+          majJarres()
+          const perte = Math.round((1 - facteurLourdeur()) * 100)
+          toast(`🏺 Alourdi — ${perte} % de vitesse en moins (🍵 pour laver)`)
+        } else toast('🏺 Jarre percutée !')
         if (online) net.sendAction({ t: 'stumble', keep: JARRE_FREIN })
       }
+      /*
+       * 🎓 📜 Dans le tutoriel, la dorée donne son parchemin même PERCUTÉE.
+       *
+       * En course, c'est la lame qui paie : foncer dedans n'apporte que le choc.
+       * Mais la leçon qui suit a besoin d'un rouleau en main — et un débutant qui
+       * a raté son coup ne doit pas repartir les mains vides d'une leçon qui
+       * s'appelle « les parchemins ».
+       */
+      if (modeTuto && heurt.parchemin) gagneParchemin(heurt.parchemin)
     }
 
     // Le perso clignote tant qu'il se relève
@@ -3925,10 +5198,31 @@ function tick(now?: number) {
     }
 
     // Interface : chrono + progression
-    scoreEl.textContent = `${time.toFixed(1)} s`
+    // ♾️ En infini, c'est la DISTANCE qui compte, et c'est elle qu'on classe.
+    // Afficher un chrono donnerait à surveiller un chiffre qui ne décide de
+    // rien, pendant que le seul qui compte resterait invisible.
+    const chiffre = modeInfini ? `${Math.floor(distance)} m` : `${time.toFixed(1)} s`
+    if (chiffre !== hudScore) {
+      hudScore = chiffre
+      scoreEl.textContent = chiffre
+    }
     // La colonne monte : le remplissage ET ta tete suivent ta distance
-    const pct = Math.min(100, (distance / COURSE_LENGTH) * 100)
-    progressEl.style.height = `${pct}%`
+    // ♾️ En infini, la colonne montre l'avancée DANS LE CYCLE : une jauge qui
+    // resterait pleine à jamais ne dirait plus rien.
+    const pct = Math.min(100, ((modeInfini ? distance % COURSE_LENGTH : distance) / COURSE_LENGTH) * 100)
+    /*
+     * ⚠️ Arrondie au dixième de pour-cent AVANT la comparaison.
+     *
+     * Sans l'arrondi, `pct` change à chaque image et le cache ne sauterait
+     * jamais une écriture — on aurait ajouté un test pour rien. Un dixième de
+     * pour-cent, sur une jauge haute de 200 px, vaut un cinquième de pixel :
+     * personne ne peut le voir, et cela divise les écritures par cinq.
+     */
+    const jauge = `${pct.toFixed(1)}%`
+    if (jauge !== hudProgress) {
+      hudProgress = jauge
+      progressEl.style.height = jauge
+    }
 
     // Interface du sprint : on annonce, puis la jauge suit le martèlement
     if (sprinting) {
@@ -3937,7 +5231,11 @@ function tick(now?: number) {
         sprintEl.classList.remove('hidden')
         toast('🔥 MARTÈLE L\'ÉCRAN !')
       }
-      sprintFillEl.style.width = `${sprintCharge * 100}%`
+      const jauge = `${(sprintCharge * 100).toFixed(1)}%`
+      if (jauge !== hudSprint) {
+        hudSprint = jauge
+        sprintFillEl.style.width = jauge
+      }
     }
 
     // En ligne : on envoie notre position 20 fois par seconde
@@ -3958,6 +5256,10 @@ function tick(now?: number) {
       let proche: Rival | null = null
       let minEcart = Infinity
       for (const r of rivals.values()) {
+        // 👻 Un déconnecté est figé quelque part sur la piste : annoncer
+        // « +12 m » sur quelqu'un qu'on ne voit nulle part, c'est la version
+        // HUD du coureur fantôme. On le saute, l'écart passe au suivant.
+        if (!r.connecte) continue
         const diff = Math.abs(r.opp.distanceNow - distance)
         if (diff < minEcart) {
           minEcart = diff
@@ -3967,8 +5269,29 @@ function tick(now?: number) {
       if (proche) {
         const lead = proche.opp.distanceNow - distance
         // textContent, pas innerHTML : le pseudo vient d'un autre joueur
-        gapEl.textContent = `${proche.name} ${lead >= 0 ? '+' : '−'}${Math.abs(lead).toFixed(0)} m`
+        const ecart = `${proche.name} ${lead >= 0 ? '+' : '−'}${Math.abs(lead).toFixed(0)} m`
+        if (ecart !== hudGap) {
+          hudGap = ecart
+          gapEl.textContent = ecart
+        }
         gapEl.classList.toggle('ahead', lead >= 0)
+      } else {
+        /*
+         * 👻 PLUS PERSONNE À ANNONCER — et il faut le DIRE, pas se taire.
+         *
+         * ⚠️ Sans cette branche, le dernier écart calculé restait affiché. Vu à
+         * l'écran : le seul rival coupe sa connexion, on cesse (à raison) de le
+         * compter… et la bulle continuait de dire « Rival −4 m » sur un coureur
+         * que plus rien ne met à jour. On avait déplacé le fantôme de la piste
+         * vers le HUD au lieu de l'enlever.
+         *
+         * ⚠️ Et l'on vide `hudGap` en même temps, sinon le cache croirait la
+         * bulle déjà à jour au retour du rival et sauterait la réécriture.
+         */
+        if (hudGap !== '') {
+          hudGap = ''
+          gapEl.textContent = ''
+        }
       }
     } else {
       // Solo : écart par rapport au robot le plus proche
@@ -3983,13 +5306,58 @@ function tick(now?: number) {
       }
       if (closestBot) {
         const lead = closestBot.distance - distance
-        gapEl.textContent = `${closestBot.profil.nom} ${lead >= 0 ? '+' : '−'}${Math.abs(lead).toFixed(0)} m`
+        const ecart = `${closestBot.profil.nom} ${lead >= 0 ? '+' : '−'}${Math.abs(lead).toFixed(0)} m`
+        if (ecart !== hudGap) {
+          hudGap = ecart
+          gapEl.textContent = ecart
+        }
         gapEl.classList.toggle('ahead', lead >= 0)
       }
     }
 
     // ⛩️ Ligne d'arrivée !
-    if (distance >= COURSE_LENGTH) crossFinishLine()
+    // ♾️ Une course sans fin n'a pas de ligne d'arrivée à franchir : ce sont
+    // les flammes qui décident, et elles passent par encaisserCoup().
+    if (!modeInfini && distance >= COURSE_LENGTH) crossFinishLine()
+
+    /*
+     * ————— ♾️🟢 On a bouclé la carte : les pots sont versés —————
+     *
+     * Ce que l'arrivée fait pour une course en ligne, la fin de tronçon le fait
+     * ici. C'est le seul moment naturel : il n'y a pas d'arrivée, mais il y a un
+     * tour de carte, et il se mérite.
+     *
+     * ⚠️ Les vies NE REPARTENT PAS. Recommencer la carte ne rend pas le droit à
+     * l'erreur : autrement, qui tient un tour ne perdrait jamais, et « cinq
+     * obstacles » deviendrait « cinq par carte ».
+     */
+    /*
+     * ————— 🎓 LE DÉROULÉ DU TUTORIEL —————
+     *
+     * Deux conditions, dans cet ordre : la fiche suivante si l'on arrive à son
+     * mètre, puis le passage au pont quand il ne reste plus de fiche.
+     *
+     * ⚠️ `!tutoAttend` protège tout : tant qu'une fiche attend son geste, la
+     * course est gelée, `distance` ne bouge plus, et rien ne peut déclencher
+     * l'étape suivante. Sans lui, une fiche posée au mètre 60 se rejouerait à
+     * chaque image tant qu'on n'aurait pas bougé.
+     */
+    if (modeTuto && phaseTuto === 'neige' && !tutoAttend) {
+      if (etapeTuto < ETAPES.length && distance >= ETAPES[etapeTuto].d) {
+        figerTuto(ETAPES[etapeTuto], `Étape ${etapeTuto + 1} sur ${ETAPES.length}`)
+      } else if (etapeTuto >= ETAPES.length && distance >= FIN_APPRENTISSAGE) {
+        passerAuPont()
+      }
+    }
+
+    if (modeInfini) {
+      const troncon = Math.floor(distance / COURSE_LENGTH)
+      if (troncon > dernierTroncon) {
+        dernierTroncon = troncon
+        encaisserPots()
+        toast(`🗺️ Carte bouclée — tour ${troncon + 1}`)
+      }
+    }
   } else {
     // Au menu / en attente : le décor défile doucement.
     //
@@ -4026,9 +5394,34 @@ function tick(now?: number) {
    * une nappe ailleurs ne demandera pas de revenir ici.
    */
   const enCourse = state === 'depart' || state === 'course' || state === 'fini'
-  const biomeIci = enCourse ? BIOMES[indexBiome(distance, COURSE_LENGTH)] : null
-  feuAmbiance(biomeIci?.ambiance === 'feu' ? 1 : 0, dt)
+  // ♾️ On DEMANDE le décor à la piste plutôt que de le recalculer : en infini
+  // leur ordre est tiré au sort, et elle seule connaît le tirage.
+  const biomeIci = enCourse ? BIOMES[track.biomeA(distance)] : null
+  /*
+   * ♾️ En infini, le feu qui poursuit COUVRE celui du décor.
+   *
+   * Les deux se disputeraient le même bruit de flammes, et le joueur ne saurait
+   * plus lequel il entend : celui du village qu'il traverse, ou celui qui va le
+   * rattraper. Le second est le seul qui puisse le tuer — il gagne, et il monte
+   * avec les dégâts pour qu'on l'entende approcher sans quitter la piste des
+   * yeux.
+   */
+  const feuPoursuite = modeInfini && enCourse ? 0.25 + 0.75 * (degats / DEGATS_MAX) : 0
+  feuAmbiance(Math.max(feuPoursuite, biomeIci?.ambiance === 'feu' ? 1 : 0), dt)
+  /*
+   * 🐦 Les oiseaux suivent EXACTEMENT la même information que leur chant.
+   *
+   * ⚠️ Hors course, `biomeIci` vaut `null` — donc pas d'oiseaux dans le ciel du
+   * titre. C'est le comportement qui a été écrit, et il est discutable : hors
+   * course, le décor EST la bambouseraie (`indexBiome` retombe sur le premier
+   * biome, et la bambouseraie est revenue en tête), alors qu'on n'y verrait pas
+   * un oiseau. Un décor qui se fige au moment où l'on quitte la course se lit
+   * comme un arrêt de la machine ; on fait donc comme pour le son : le biome du
+   * DÉCOR, pas celui de la course.
+   */
+  const oiseauxIci = (enCourse ? biomeIci : BIOMES[track.biomeA(-1)])?.ambiance === 'oiseaux'
   oiseauxAmbiance(biomeIci?.ambiance === 'oiseaux' ? 1 : 0, dt)
+  majOiseaux(dt, scrollImage, oiseauxIci)
 
   // La caméra suit en douceur la ligne du joueur
   camera.position.x += (player.mesh.position.x * 0.55 - camera.position.x) * Math.min(1, dt * 5)
@@ -4122,6 +5515,17 @@ if (import.meta.env.DEV) {
       backToMenu()
     },
     /**
+     * 🎓 La fin du tutoriel, sans courir le pont.
+     *
+     * Même raison que `fin` juste en dessous : il fallait sinon franchir 1 920 m
+     * pour voir l'animation une fois — et autant à chaque retouche de son
+     * rythme. Ce guichet disparaît du build de production avec tout le bloc.
+     */
+    finTuto() {
+      modeTuto = true
+      finTuto()
+    },
+    /**
      * 🏁 Montre l'écran de fin sans courir les 1 920 m.
      *
      * Il fallait sinon 75 secondes de course pour voir un podium — et donc
@@ -4166,6 +5570,13 @@ if (import.meta.env.DEV) {
         treve: Math.max(0, FANTOME_DUREE - time),
         enCourse: state === 'course',
         gele,
+        // 🎓 La ligne : le tutoriel la verrouille au début, et cela se vérifie.
+        ligne: player.currentLane,
+        // 🎓📜 La main, la fiche en cours et le rival de la leçon des sorts.
+        slots: [...slots],
+        etapeTuto,
+        tutoAttend,
+        rival: bots[0].actif ? { ecart: bots[0].distance - distance, vitesse: bots[0].speed } : null,
       }
     },
   }

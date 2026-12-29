@@ -56,16 +56,195 @@ const dernierPot = new Map<string, number>()
  */
 const port = Number(process.env.PORT ?? 2567)
 
+/**
+ * 🩺 La base a-t-elle répondu au démarrage ? Faux quand elle est absente ou
+ * fâchée — les comptes, la boutique et le classement mondial sont alors hors
+ * service, mais on COURT quand même.
+ */
+export let baseSaine = false
+
+/**
+ * 🩺 POURQUOI la base a refusé — le CODE seul (`ECONNREFUSED`, `28P01`,
+ * `ETIMEDOUT`…), jamais le message complet.
+ *
+ * ⚠️ Cette valeur est publiée sur `/sante`, qui est PUBLIC. Un message d'erreur
+ * Postgres entier y trahirait l'adresse de la base, voire le nom d'utilisateur.
+ * Un code suffit à savoir quoi réparer : `ECONNREFUSED` = la base est éteinte,
+ * `28P01` = le mot de passe a changé, `ETIMEDOUT` = elle ne répond plus.
+ */
+export let baseRaison = ''
+
+/**
+ * Réduit une erreur Postgres à un code court et SÛR à publier.
+ *
+ * ⚠️ Jamais le message complet : `/sante` est public, et pg y met volontiers
+ * l'hôte et le nom d'utilisateur de la base. Les codes, eux, ne trahissent
+ * rien et disent quoi réparer :
+ *
+ *   · `ECONNREFUSED` — la base est éteinte : la relancer
+ *   · `ENOTFOUND`    — l'adresse ne résout plus : la base a été supprimée
+ *   · `ETIMEDOUT` / `TIMEOUT` — elle ne répond plus : réseau ou surcharge
+ *   · `28P01`        — mot de passe refusé : reposer DATABASE_URL en référence
+ *   · `42P01`        — une table manque : la migration n'est pas passée
+ *
+ * Le délai du pool est le seul cas SANS code — d'où le repli sur le mot-clé.
+ */
+function codeErreur(e: unknown): string {
+  const o = e as { code?: unknown; message?: unknown }
+  if (typeof o?.code === 'string' && o.code) return o.code
+  const msg = typeof o?.message === 'string' ? o.message.toLowerCase() : ''
+  if (msg.includes('timeout')) return 'TIMEOUT'
+  return 'INCONNUE'
+}
+
+/**
+ * Une tentative de branchement, migrations comprises.
+ *
+ * Ne lève jamais : elle rend `true` ou note la raison de l'échec.
+ */
+async function tenterBase(): Promise<boolean> {
+  /*
+   * ⚠️ PAS D'ADRESSE N'EST UNE PANNE COMME UNE AUTRE, ET ELLE AVAIT PAS DE NOM.
+   *
+   * `migrer()` ne tente rien quand `DATABASE_URL` manque : il rend la main sans
+   * lever. On rentrait donc dans le `catch`… non, dans le `try`, sans rien
+   * noter — et `/sante` répondait `saine: false` SANS `raison`.
+   *
+   * Le joueur lisait donc « la base ne répond pas » pour une base qui n'a jamais
+   * existé, et l'exploitant ne pouvait pas distinguer « la base est morte » de
+   * « personne n'a posé DATABASE_URL ». Le second cas se corrige en une ligne ;
+   * le premier demande de l'administration..autant que le serveur le dise.
+   */
+  if (!baseDispo()) {
+    baseSaine = false
+    baseRaison = 'DATABASE_URL absente — le serveur n\'a aucune base à interroger'
+    return false
+  }
+  try {
+    await migrer()
+    // Puis les tables d'IDENTITÉ, qui appartiennent à Better Auth et vivent hors
+    // de nos fichiers .sql. Sans cet appel il fallait lancer sa CLI à la main —
+    // ce que personne n'avait fait sur la production, d'où un serveur qui
+    // répondait `relation "user" does not exist` à chaque connexion.
+    await migreAuth()
+    baseSaine = true
+    baseRaison = ''
+    return true
+  } catch (e) {
+    // Le CODE seul part vers `/sante`, qui est public (cf. baseRaison) ; le
+    // message complet, lui, ne va que dans les journaux — là il peut tout dire.
+    baseRaison = codeErreur(e)
+    return false
+  }
+}
+
+/**
+ * ————— ⏳ ON N'ABANDONNE PLUS APRÈS UN SEUL ESSAI —————
+ *
+ * ⚠️ LE RÉSEAU PRIVÉ DE RAILWAY N'EXISTE PAS ENCORE AU DÉMARRAGE DU CONTENEUR.
+ *
+ * Les noms en `*.railway.internal` ne résolvent qu'une fois le réseau interne
+ * monté, ce qui prend un instant APRÈS que le processus a démarré. Un serveur
+ * qui interroge la base dès sa première ligne reçoit donc `ENOTFOUND` — non
+ * parce que la base est morte, mais parce qu'on a demandé trop tôt.
+ *
+ * Le même raisonnement vaut au-delà de Railway : la base peut être redémarrée,
+ * déplacée, restaurée. Ce sont des minutes, pas des jours.
+ *
+ * Or on ne tentait qu'UNE FOIS, au démarrage. L'échec était donc DÉFINITIF :
+ * la base revenait, et le jeu continuait d'afficher « comptes hors ligne »
+ * jusqu'à ce qu'un humain pense à redéployer. C'était l'ennui le plus bête de
+ * tous — celui qui se répare tout seul, mais que personne ne voit se réparer.
+ *
+ * On réessaie donc en arrière-plan, de plus en plus espacé, sans jamais bloquer
+ * le jeu : les courses tournent pendant ce temps.
+ */
+async function insister(): Promise<void> {
+  // 2 s, 5 s, 10 s… puis une fois par minute. Serré au début parce que le cas
+  // le plus fréquent — le réseau privé qui se monte — se règle en secondes.
+  const PALIERS = [2, 5, 10, 20, 30, 60]
+  let derniereRaison = baseRaison
+
+  for (let n = 0; ; n++) {
+    const attente = PALIERS[Math.min(n, PALIERS.length - 1)]!
+    await new Promise((r) => setTimeout(r, attente * 1000))
+
+    if (await tenterBase()) {
+      console.log(
+        '✅ BASE REBRANCHÉE — comptes, boutique et classement mondial sont revenus.\n' +
+          `   (après ${n + 1} tentative${n > 0 ? 's' : ''}, sans redéploiement)`
+      )
+      return
+    }
+
+    /*
+     * On se TAIT, sauf quand ça change.
+     *
+     * Une adresse durablement fausse ferait sinon une ligne par minute, à
+     * jamais — et un journal qui se répète est un journal qu'on cesse de lire,
+     * précisément avant le jour où il aurait quelque chose à dire. Un rappel
+     * tous les trente essais suffit à ne pas croire le serveur muet.
+     */
+    if (baseRaison !== derniereRaison) {
+      derniereRaison = baseRaison
+      console.error(`⚠️  la base refuse toujours, autrement : ${baseRaison}`)
+    } else if (n > 0 && n % 30 === 0) {
+      console.error(`⚠️  base toujours injoignable (${baseRaison}) — ${n + 1} essais`)
+    }
+  }
+}
+
 // La base d'abord : si des migrations manquent, on les applique avant
 // d'accepter le moindre joueur. Un serveur qui tourne sur un schéma périmé
 // échoue de façon incompréhensible, plusieurs minutes plus tard.
 if (baseDispo()) {
-  await migrer()
-  // Puis les tables d'IDENTITÉ, qui appartiennent à Better Auth et vivent hors
-  // de nos fichiers .sql. Sans cet appel il fallait lancer sa CLI à la main —
-  // ce que personne n'avait fait sur la production, d'où un serveur qui
-  // répondait `relation "user" does not exist` à chaque connexion.
-  await migreAuth()
+  /*
+   * ————— ⚠️ UN ENNUI DE BASE NE DOIT PAS EMPÊCHER DE COURIR —————
+   *
+   * Ces deux appels étaient attendus SANS FILET, juste avant le `listen()` plus
+   * bas. Le moindre refus de Postgres — base supprimée, mot de passe renouvelé,
+   * crédits épuisés — remontait donc en promesse non rattrapée, et Node
+   * s'arrêtait AVANT d'écouter. L'hébergeur relançait, la base refusait encore,
+   * et ainsi de suite : le jeu en ligne était entièrement mort, tandis que
+   * l'entraînement continuait de marcher puisqu'il ne parle à personne.
+   *
+   * Or LA COURSE N'A PAS BESOIN DE LA BASE. La graine, le salon, le GO, le
+   * vainqueur : tout cela vit en mémoire, dans Colyseus. Seuls les comptes, la
+   * boutique et le classement mondial la consultent. Laisser la base décider si
+   * l'on peut jouer, c'était donc laisser une panne d'accessoire emporter le
+   * jeu tout entier — y compris pour ceux qui n'ont pas de compte.
+   *
+   * On note l'incident très fort, et l'on continue.
+   */
+  if (!(await tenterBase())) {
+    console.error(
+      '❌ BASE INJOIGNABLE OU MIGRATION ÉCHOUÉE — on démarre quand même.\n' +
+        `   · cause : ${baseRaison}\n` +
+        '   · les COURSES en ligne fonctionnent normalement ;\n' +
+        '   · comptes, boutique et classement mondial sont HORS SERVICE.\n' +
+        '   On réessaie en arrière-plan : si la base revient, elle sera reprise\n' +
+        '   toute seule, SANS redéploiement.\n'
+    )
+    // ⚠️ Surtout PAS de `await` : les courses ne doivent pas attendre la base.
+    void insister()
+  }
+} else {
+  /*
+   * ⚠️ PAS D'ADRESSE N'EST UN ÉTAT, ET IL AVAIT NOIR DE NOM.
+   *
+   * Ce `else` n'existait pas : sans `DATABASE_URL`, tout le bloc était sauté,
+   * donc `tenterBase()` — la seule chose qui note `baseRaison` — n'était jamais
+   * appelée. `/sante` répondait `saine: false` SANS `raison`, et le jeu ne
+   * pouvait donc rien dire de plus que « la base ne marche pas ».
+   *
+   * C'est faux : personne n'a posé la variable. La distinction vaut de l'or sur
+   * une machine de développement — « installe Postgres » contre « le mot de
+   * passe a changé » n'appellent pas la même chose — et elle est déjà dans
+   * `db.ts`, qui prévient à voix haute. On la fait donc passer par le MÊME
+   * chemin que les autres échecs, pour qu'il n'y ait qu'un endroit qui écrit
+   * cette raison.
+   */
+  await tenterBase()
 }
 
 const authHandler = auth ? toNodeHandler(auth) : null
@@ -251,8 +430,19 @@ gameServer.listen(port).then(() => {
     // ————— Les comptes —————
     if (req.url?.startsWith('/api/auth')) {
       if (!authHandler) {
-        res.writeHead(503, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ erreur: 'comptes indisponibles (pas de base)' }))
+        /*
+         * ⚠️ PAR `repondre`, donc AVEC les en-têtes CORS.
+         *
+         * Cette réponse-là écrivait ses en-têtes à la main et n'en posait
+         * aucun. Le navigateur bloquait donc la réponse au nom du CORS — et
+         * le joueur ne voyait pas « comptes indisponibles » mais une erreur
+         * de politique d'origine, qui ne dit rien de la panne réelle.
+         *
+         * C'est justement le cas qui arrive : sans `DATABASE_URL`, TOUTES les
+         * requêtes de compte passent ici. Le serveur avait pris soin de dire
+         * franchement ce qui n'allait pas, et le message n'atteignait personne.
+         */
+        repondre(res, 503, { erreur: 'comptes indisponibles (pas de base)' }, req)
         return
       }
       // Better Auth ecrit lui-meme sa reponse : on pose les en-teres CORS
@@ -532,7 +722,24 @@ gameServer.listen(port).then(() => {
       repondre(
         res,
         200,
-        { ok: true, base: baseDispo(), comptes: authHandler !== null, google: GOOGLE_DISPO },
+        {
+          ok: true,
+          base: baseDispo(),
+          /*
+           * 🩺 LA question quand « les comptes sont hors ligne ».
+           *
+           * `base` ne dit que si l'ADRESSE est posée, et `comptes` que si Better
+           * Auth a été BÂTI — or ces deux-là restent VRAIS quand Postgres est
+           * mort. Ce point de santé s'affichait donc tout vert pendant que plus
+           * rien ne marchait, et ne servait à rien le jour où il aurait dû
+           * servir. `saine` est le seul témoin qui distingue les deux.
+           */
+          saine: baseSaine,
+          // Vide quand tout va bien : un champ absent se lit mieux qu'un « ok ».
+          raison: baseRaison || undefined,
+          comptes: authHandler !== null,
+          google: GOOGLE_DISPO,
+        },
         req
       )
       return
@@ -543,5 +750,18 @@ gameServer.listen(port).then(() => {
   })
 
   console.log(`⛩️  Serveur KUROGANE prêt sur ws://localhost:${port}`)
-  console.log(`   comptes : ${authHandler ? '✅ actifs' : '⚠️  inactifs (pas de DATABASE_URL)'}`)
+  // ⚠️ On distingue les TROIS cas, parce qu'ils se réparent différemment :
+  // pas d'adresse de base (variable à poser), base qui refuse (base à relancer),
+  // ou tout va bien. Un simple « inactifs » les confondait.
+  console.log(
+    `   comptes : ${
+      !baseDispo()
+        ? '⚠️  inactifs (pas de DATABASE_URL)'
+        : !baseSaine
+          ? '❌ HORS SERVICE (la base a refusé — les courses, elles, marchent)'
+          : authHandler
+            ? '✅ actifs'
+            : '⚠️  inactifs'
+    }`
+  )
 })

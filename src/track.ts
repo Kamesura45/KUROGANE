@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { LANES, MUR_X, ECART_LIGNE, JUMP_SPEED } from './player'
-import { tirerParchemin, TIRAGE, type ParcheminKind } from './parchemin'
+import { tirerParchemin, TIRAGE, TIRAGE_INFINI, type ParcheminKind } from './parchemin'
 import { BIOMES, ambianceA, indexBiome, LONG_BARRIERE, MUR_HAUT } from './biomes'
 import type { Ambiance } from './biomes'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -96,6 +96,39 @@ export interface PlannedObstacle {
 }
 
 /**
+ * ————— 🎓 UNE PISTE ÉCRITE À LA MAIN —————
+ *
+ * Tout le reste du jeu tire sa piste au sort depuis une graine, et c'est ce
+ * qui la rend partageable. Le tutoriel, lui, doit montrer UN obstacle à la
+ * fois, dans un ordre choisi, sur un décor choisi : un tirage ne peut pas
+ * garantir ça, même avec la graine la plus heureuse.
+ *
+ * ⚠️ Ces champs ne servent QUE là. Aucun mode de jeu ne les passe, et le
+ * hasard reste la règle partout ailleurs — sans quoi on aurait deux façons de
+ * bâtir une course à tenir en phase.
+ */
+export interface PisteImposee {
+  /** Le décor, du début à la fin. Index dans `BIOMES`. */
+  biome?: number
+  /** Le parcours exact, à la place du tirage. */
+  plan?: PlannedObstacle[]
+  /** Les plateformes exactes. */
+  plateformes?: PlannedPlateforme[]
+  /** Les jarres exactes — dorées comprises, avec leur parchemin choisi. */
+  jarres?: PlannedJarre[]
+  /** Les pans de mur exacts. */
+  murs?: PlannedMur[]
+  /**
+   * Tout ce qui n'est pas imposé ci-dessus est VIDE.
+   *
+   * ⚠️ Sans ce drapeau, il faudrait passer un tableau vide pour chacun des cinq
+   * plans — et l'on en oublierait un, qui se remplirait alors au hasard au
+   * milieu d'une explication.
+   */
+  nu?: boolean
+}
+
+/**
  * Un rouleau posé sur la piste : juste une POSITION. Son contenu n'est PAS
  * décidé ici — il est tiré au ramassage, propre à chacun (cf. tirerParchemin).
  */
@@ -133,6 +166,13 @@ export const POTS_VERTS_MAX = 2
  *   sinon                → aucun       (80 %)
  * Quatre courses sur cinq n'en voient donc aucun — c'est ce qui rend le vert
  * remarquable quand il apparaît.
+ *
+ * ⚠️ ET C'EST ENCORE PLUS RARE EN COURSE SANS FIN, VOLONTAIREMENT. Là-bas, un
+ * tronçon n'est pas une course : il faut lui SURVIVRE en entier pour encaisser,
+ * et la plupart des parties s'arrêtent bien avant les 1 920 m. Les deux
+ * conditions se multiplient, si bien que le pot vert y est un exploit et non un
+ * revenu. La question a été posée, la réponse est de le laisser ainsi — ce n'est
+ * pas un oubli d'équilibrage, ne monte pas ces chiffres « pour réparer ».
  */
 export const CHANCE_DEUX_POTS = 0.03
 export const CHANCE_UN_POT = 0.2
@@ -349,6 +389,15 @@ export const PLATEFORME_H = 2.7
 interface Decor {
   mesh: THREE.Group
   biome: number
+  /**
+   * Le bord pour lequel ce massif a été bâti : -1 à gauche, +1 à droite.
+   *
+   * Il ne se recycle QUE de son côté. Deux raisons, et la seconde est un bug
+   * corrigé : d'une part un biome peut vouloir deux rives différentes ; d'autre
+   * part un pool commun donnait la priorité à la gauche, qui demande la
+   * première à chaque image (cf. spawnDecor).
+   */
+  cote: number
   active: boolean
 }
 
@@ -415,6 +464,113 @@ export class Track {
   private planBots: PlannedObstacle[] = []
   private courseLength = 0
 
+  /*
+   * ————— ♾️ LE MODE INFINI —————
+   *
+   * `cycle` vaut 0 en course normale. Au-delà, il dit deux choses à la fois :
+   * qu'on est sans fin, et tous les combien les BIOMES se répètent. Une course
+   * ordinaire étale ses décors sur sa longueur totale ; sans fin, il n'y a pas
+   * de total — alors on boucle.
+   *
+   * ⚠️ La piste n'est plus décidée d'un bloc. `bord` dit jusqu'où le plan va
+   * aujourd'hui ; quand le coureur s'en approche, on coud le tronçon suivant
+   * (cf. `etendre`). Les plans ne sont jamais purgés : quinze tronçons font
+   * quelques milliers de petits objets, et les garder permet aux bots de
+   * continuer à lire la piste derrière eux.
+   */
+  private cycle = 0
+  /**
+   * 🎓 Le décor forcé du tutoriel, ou -1 pour le tirage ordinaire.
+   *
+   * ⚠️ -1 et non `undefined` : `biomeDe` est appelée à chaque image, et un test
+   * sur un nombre y est plus franc qu'un test sur l'absence — surtout que le
+   * biome 0 existe, et que `?? -1` sur `0` donnerait 0, ce qui est juste.
+   */
+  private biomeImpose = -1
+  /** La graine de la course, gardée pour bâtir les tronçons suivants. */
+  private graine = 0
+
+  /**
+   * ————— 🎚️ LE RÉGLAGE DE DÉCOR —————
+   *
+   * Un module, pas une classe : la piste est la seule à savoir combien de
+   * massifs sont visibles, donc la seule à pouvoir dire combien on en veut. Et
+   * le décor doit être construit APRÈS le réglage, jamais avant — voir
+   * `viderDecor`.
+   */
+  /**
+   * ⚠️ UN MODULE, ET CE N'EST PAS FUSION POUR RIEN.
+   *
+   * La piste est la seule à savoir combien de massifs tiennent dans le champ.
+   * Mais `fabriqueDecor` — qui les bâtit — vit dans `biomes.ts`, qui
+   * importerait la piste pour lire ce nombre : le cycle serait immédiat
+   * (`track` importe déjà `BIOMES`). D'où la variable de module : elle porte un
+   * nombre, pas une dépendance.
+   *
+   * Elle est bornée comme sa jumelle `densiteDecor` : au-delà de 1,7 le décor
+   * devient un mur (et le décor ne masque JAMAIS un obstacle), en dessous de
+   * 0,6 la forêt s'éclaircit au point de laisser voir le sol nu.
+   */
+  private budget = 1
+
+  /**
+   * Change l'écartement des massifs.
+   *
+   * ⚠️ VIDER LE POOL EST L'APPELANT QUI LE DOIT, ET C'EST À LUI DE LE SAVOIR.
+   *
+   * Un massif est bâti une fois puis recyclé sur toute la course. Changer le
+   * réglage ne change donc rien à ceux qui existent : sans cette purge, le
+   * nouveau réglage mettrait plusieurs centaines de mètres à se voir — et le
+   * joueur conclurait que le bouton ne marche pas.
+   *
+   * Reconstruire coûte quelques dizaines de millisecondes par massif. C'est
+   * gratuit au menu, qui est le seul endroit où l'on change de qualité, et c'est
+   * pour ça que la décision reste ici plutôt que dans la méthode.
+   */
+  setBudgetDecor(k: number, reconstruire = true) {
+    this.budget = Math.min(1.7, Math.max(0.6, k))
+    if (reconstruire) this.viderDecor()
+  }
+
+  /** L'écartement courant — pour savoir s'il faut vider le pool (cf. `applyQuality`). */
+  budgetDecor() {
+    return this.budget
+  }
+
+  /**
+   * Jette tous les massifs de bordure.
+   *
+   * ⚠️ ET LES GÉOMÉTRIES SONT LIBÉRÉES À LA MAIN.
+   *
+   * `clear()` — le détachement des maillages — ne rend pas la mémoire au
+   * navigateur : sans `dispose()`, chaque massif reconstruit laisse son tampon
+   * de positions en place. Changer de qualité cinq fois dans les options
+   * laisserait cinq pools de géométries vivantes, et c'est exactement le genre
+   * de fuite qu'on ne voit qu'après une demi-heure de menu.
+   */
+  viderDecor() {
+    for (const d of this.decors) {
+      this.scene.remove(d.mesh)
+      d.mesh.traverse((o) => {
+        const m = o as THREE.Mesh
+        if (m.geometry) m.geometry.dispose()
+      })
+    }
+    this.decors.length = 0
+    // Le semis repart de zéro : sans ça, `prochainDecor` continuerait d'avancer
+    // par bonds et le premier massif reconstruit tomberait à n'importe quelle
+    // distance du joint.
+    this.prochainDecor = 0
+  }
+  /** Jusqu'où le plan est bâti, en mètres. */
+  private bord = 0
+  /** Combien de tronçons ont été cousus : chacun a sa propre graine. */
+  private tronçons = 0
+  /** Retenu au reset : les tronçons suivants doivent en hériter. */
+  private avecPots = true
+  /** ♾️ Le décor tiré pour chaque créneau, retenu (cf. ordreSlot). */
+  private slots: number[] = []
+
   // ————— Les biomes —————
   private decors: Decor[] = []
   private barrieres: Barriere[] = []
@@ -447,8 +603,48 @@ export class Track {
   private brume: THREE.Fog
   private fond: THREE.Color
 
+  /**
+   * 🎨 Le TERRAIN est-il dessiné ?
+   *
+   * ⚠️ UN SEUL GROUPE, ET NON UNE LISTE DE MAILLAGES À CACHER.
+   *
+   * La première version énumérait ce qu'elle croyait être tout : les sols, les
+   * massifs, les barrières. Le banc a trouvé **18 maillages encore visibles** au
+   * menu — les repères entre les lignes, les torii, l'arche d'arrivée, les
+   * plateformes, les murs, les jarres, les obstacles. Sept réserves oubliées,
+   * donc sept listes à tenir, et la prochaine qui naîtra le sera aussi.
+   *
+   * Un seul parent règle la question : la visibilité d'un enfant est multipliée
+   * par celle de ses ancêtres, donc tout ce qui est dedans disparaît d'un coup,
+   * et **rien à l'intérieur ne peut se rallumer tout seul** — ce qui est
+   * exactement le piège de `spawnDecor`, qui remettait `visible = true` à chaque
+   * réutilisation. Les maillages continuent de tenir leur propre comptabilité
+   * entre eux ; le menu n'a plus qu'une seule décision à prendre.
+   */
+  private groupe = new THREE.Group()
+
+  /**
+   * Affiche ou efface tout le terrain : piste, sol de forêt, décor, barrières,
+   * obstacles, murs, plateformes, jarres, torii, ligne d'arrivée.
+   *
+   * Le fond de scène, lui, n'est PAS touché : c'est une couleur, et c'est
+   * précisément ce qu'on garde.
+   */
+  setTerrain(v: boolean) {
+    this.groupe.visible = v
+  }
+
   constructor(scene: THREE.Scene) {
     this.scene = scene
+    /*
+     * 🎨 TOUT LE TERRAIN VIT DANS CE GROUPE, et lui seul.
+     *
+     * C'est le seul objet de la scène que la piste ajoute directement : tout le
+     * reste passe par `this.groupe.add(…)`. Une seule porte à fermer au menu
+     * (cf. `setTerrain`), au lieu d'une liste de réserves à tenir à jour — et la
+     * liste aurait déjà été fausse sept fois (cf. le commentaire de `setTerrain`).
+     */
+    scene.add(this.groupe)
 
     /*
      * La brume appartient à la PISTE, pas à la scène de main.ts.
@@ -505,7 +701,7 @@ export class Track {
       g.rotation.x = -Math.PI / 2
       g.position.z = -90
       g.renderOrder = m === this.matSol ? 0 : 1
-      scene.add(g)
+      this.groupe.add(g)
     }
     this.matSolHaut.visible = false
 
@@ -535,7 +731,7 @@ export class Track {
     foret.rotation.x = -Math.PI / 2
     foret.position.set(0, -0.03, -110)
     foret.renderOrder = -1 // toujours dessiné avant la piste
-    scene.add(foret)
+    this.groupe.add(foret)
 
     /*
      * Les quatre matières sont peintes MAINTENANT, au chargement.
@@ -605,20 +801,20 @@ export class Track {
     }
     this.pointilles = new THREE.Mesh(mergeGeometries(traits, false)!, this.matLigne)
     for (const t of traits) t.dispose()
-    scene.add(this.pointilles)
+    this.groupe.add(this.pointilles)
 
     // Des torii rouges enjambent la piste (décor, pas de collision)
     for (let i = 0; i < 3; i++) {
       const t = makeTorii()
       t.position.z = -40 - i * 70
       this.toriis.push(t)
-      scene.add(t)
+      this.groupe.add(t)
     }
 
     // Le torii SACRÉ : la ligne d'arrivée, tout en or
     this.finish = makeFinishGate()
     this.finish.position.z = -99999 // caché tant que la course n'a pas commencé
-    scene.add(this.finish)
+    this.groupe.add(this.finish)
   }
 
   /**
@@ -632,7 +828,9 @@ export class Track {
    * donnent de la monnaie, et une course qu'on relance seule à volonté ne doit
    * pas en distribuer. Tout le reste de la piste est identique.
    */
-  reset(length: number, seed: number, avecPots = true) {
+  reset(length: number, seed: number, avecPots = true, infini = false, impose?: PisteImposee) {
+    // 🎓 Retenu AVANT tout : `biomeDe` s'en sert à chaque image de la course.
+    this.biomeImpose = impose?.biome ?? -1
     for (const o of this.obstacles) {
       o.active = false
       o.mesh.visible = false
@@ -660,17 +858,31 @@ export class Track {
      * traduit en obstacles fictifs (`commeObstacles`) pour réutiliser telles
      * quelles les recherches de ligne libre déjà éprouvées.
      */
-    this.plateformePlan = buildPlateformePlan(length, seed)
+    /*
+     * 🎓 `nu` vide les plans au lieu de les bâtir. On n'appelle donc PAS les
+     * générateurs : leur demander une course puis jeter le résultat coûterait
+     * le même temps, et laisserait croire en lisant le code qu'il se passe
+     * quelque chose.
+     */
+    this.plateformePlan =
+      impose?.plateformes ?? (impose?.nu ? [] : buildPlateformePlan(length, seed))
     this.plateformeIdx = 0
-    this.plan = buildPlan(length, seed, this.plateformePlan)
+    this.plan = impose?.plan ?? buildPlan(length, seed, this.plateformePlan)
     this.planIdx = 0
     const occupe = [...this.plan, ...commeObstacles(this.plateformePlan)]
     this.planBots = occupe
 
     // Les rouleaux sont places APRES les obstacles : ils doivent s'en ecarter
-    this.parcheminPlan = buildParcheminPlan(length, seed, occupe)
+    this.parcheminPlan = impose?.nu ? [] : buildParcheminPlan(length, seed, occupe)
     this.parcheminIdx = 0
-    this.jarrePlan = buildJarrePlan(length, seed, occupe, avecPots)
+    // ♾️ La dorée puise dans la MÊME table restreinte que les rouleaux : sans
+    // ça, elle rendait les sorts qu’on venait d’écarter du mode.
+    const sorts = infini ? TIRAGE_INFINI : TIRAGE
+    this.jarrePlan =
+      impose?.jarres ??
+      (impose?.nu
+        ? []
+        : buildJarrePlan(length, seed, occupe, avecPots, undefined, undefined, sorts))
     this.jarreIdx = 0
     for (const p of this.plateformes) {
       p.active = false
@@ -682,7 +894,7 @@ export class Track {
       m.active = false
       m.mesh.visible = false
     }
-    this.murPlan = buildMurPlan(length, seed)
+    this.murPlan = impose?.murs ?? (impose?.nu ? [] : buildMurPlan(length, seed))
     this.murIdx = 0
 
     // Le décor : même graine décalée que le reste, donc même paysage pour tous.
@@ -703,6 +915,149 @@ export class Track {
       b.mesh.visible = false
     }
     this.prochaineBarriere = 0
+
+    /*
+     * ♾️ En infini, `length` n'est plus la longueur de la course — il n'y en a
+     * pas — mais celle d'un TRONÇON, et la période des biomes. Le premier
+     * tronçon vient d'être bâti juste au-dessus, exactement comme une course
+     * ordinaire : on garde donc ses marges de chauffe. Les suivants seront
+     * cousus au fur et à mesure, sans marges.
+     */
+    this.cycle = infini ? length : 0
+    this.graine = seed
+    this.bord = length
+    this.tronçons = 0
+    this.avecPots = avecPots
+    this.slots = [] // ♾️ nouvelle course, nouveau tirage de décors
+    // Il n'y a pas de ligne d'arrivée à une course sans fin.
+    this.finish.visible = !infini
+  }
+
+  /**
+   * Le biome à cette distance.
+   *
+   * ⚠️ Une course répartit ses décors sur sa longueur ; l'infini n'a pas de
+   * longueur, alors il les fait BOUCLER. Sans ce repli, `indexBiome` bornerait
+   * au dernier biome dès le premier cycle dépassé — et l'on courrait sur le
+   * flanc du Fuji jusqu'à la fin des temps.
+   */
+  private biomeDe(d: number): number {
+    // 🎓 Un décor imposé ne change jamais : le tutoriel apprend le geste, pas
+    // le paysage, et un fondu au milieu d'une explication distrait pour rien.
+    if (this.biomeImpose >= 0) return this.biomeImpose
+    if (this.cycle <= 0) return indexBiome(d, this.courseLength)
+    return this.ordreSlot(Math.max(0, Math.floor(d / (this.cycle / BIOMES.length))))
+  }
+
+  /**
+   * ————— ♾️ Quel décor occupe le créneau `k` ? —————
+   *
+   * Un cycle vaut `BIOMES.length` créneaux ; en course sans fin, ils défilent
+   * indéfiniment et leur ordre est TIRÉ AU SORT.
+   *
+   * Trois règles, et chacune répare un défaut qu'on verrait tout de suite :
+   *
+   *  · LE PREMIER EST TOUJOURS LE BIOME QUI OUVRE LA COURSE (`BIOMES[0]`, la
+   *    bambouseraie). On commence là où le joueur s'attend à commencer ;
+   *    ouvrir sur un autre décor donnerait l'impression de tomber au hasard dans
+   *    une partie déjà entamée.
+   *
+   *    ⚠️ La règle ne dit pas « le village » mais « le PREMIER BIOME ». Les
+   *    deux écritures disaient la même chose tant que le village en flammes
+   *    occupait la première place, et ont cessé de dire la même chose le jour
+   *    où la bambouseraie lui a rendu sa place. Un `return 0` lit l'index, pas
+   *    le nom : il suffit de ne pas horner le nom à côté.
+   *
+   *  · JAMAIS DEUX FOIS LE MÊME D'AFFILÉE. Deux créneaux identiques, ce sont
+   *    deux quarts de cycle du même décor — 960 m sur une course de 1 920 m —
+   *    et ça ne se lit pas comme du hasard, ça se lit comme un bug
+   *    d'affichage. Le nombre suit `COURSE_LENGTH / BIOMES.length × 2` : il
+   *    était écrit en dur à 1 280 m, valeur vraie tant qu'on était en tiers,
+   *    et fausse dès le retour de la bambouseraie.
+   *
+   *  · TIRÉ DE LA GRAINE, pas de `Math.random`. La piste doit rester une pure
+   *    fonction de sa graine : c'est ce qui la rend rejouable, et identique pour
+   *    deux joueurs qui la partageraient.
+   */
+  private ordreSlot(k: number): number {
+    if (k <= 0) return 0 // 🎋 le premier biome ouvre toujours
+    /*
+     * ⚠️ MÉMORISÉ, parce que chaque créneau dépend du précédent : sans cache,
+     * `biomeDe` refait toute la chaîne depuis zéro à chaque appel — et il est
+     * appelé à chaque image ET pour chaque obstacle qui apparaît. Au bout de
+     * quelques kilomètres, ça se sentirait.
+     */
+    const vu = this.slots[k]
+    if (vu !== undefined) return vu
+
+    const precedent = this.ordreSlot(k - 1)
+    // Une graine par créneau, dérivée de celle de la course.
+    const r = mulberry32(this.graine ^ Math.imul(k + 1, 0x85ebca6b))()
+    // On tire parmi les AUTRES, ce qui interdit la répétition par construction
+    // plutôt que par un « si c'est le même, recommence » qui peut boucler.
+    const i = Math.floor(r * (BIOMES.length - 1))
+    const choix = i >= precedent ? i + 1 : i
+    this.slots[k] = choix
+    return choix
+  }
+
+  /**
+   * ————— ♾️ Coud le tronçon suivant au bout du plan —————
+   *
+   * On rebâtit un tronçon ORDINAIRE, avec les mêmes générateurs que n'importe
+   * quelle course, puis on décale tous ses mètres de `bord`. Rien n'est
+   * réécrit : la piste sans fin est faite des mêmes morceaux que l'autre, mis
+   * bout à bout.
+   *
+   * ⚠️ DEUX PRÉCAUTIONS AU RACCORD, et la seconde est la plus importante.
+   *
+   * · Les marges tombent (`depart` court, `garde` nul). Les garder creuserait
+   *   plus de 150 m sans rien à chaque couture — un hoquet régulier que le
+   *   joueur finirait par sentir.
+   *
+   * · LES PLATEFORMES À CHEVAL SONT REPASSÉES AU GÉNÉRATEUR D'OBSTACLES. Une
+   *   plateforme du tronçon précédent peut déborder sur le nouveau ; le
+   *   générateur, qui ne connaît que son propre tronçon, poserait alors des
+   *   barrières sur les deux lignes restantes sans savoir que la troisième est
+   *   déjà prise. On obtiendrait une rangée SANS AUCUN PASSAGE — le seul défaut
+   *   vraiment injuste que cette piste puisse produire.
+   */
+  private etendre() {
+    const base = this.bord
+    const long = this.cycle
+    // Une graine par tronçon, dérivée de celle de la course : deux joueurs sur
+    // la même graine voient la même piste, aussi loin qu'ils aillent.
+    const g = (this.graine + Math.imul(this.tronçons + 1, 0x9e3779b9)) | 0
+    const DEBUT = 12 // de quoi ne pas coller un obstacle sur la couture
+
+    const platsLoc = buildPlateformePlan(long, g, DEBUT, 0)
+    // Ce qui déborde du tronçon d'avant, ramené en coordonnées locales.
+    const aCheval = this.plateformePlan
+      .filter((p) => p.d + p.longueur > base)
+      .map((p) => ({ ...p, d: p.d - base }))
+
+    const obstLoc = buildPlan(long, g, [...aCheval, ...platsLoc], DEBUT, 0)
+    const occupeLoc = [...obstLoc, ...commeObstacles(platsLoc)]
+    const parchLoc = buildParcheminPlan(long, g, occupeLoc, DEBUT, 0)
+    const jarreLoc = buildJarrePlan(long, g, occupeLoc, this.avecPots, DEBUT, 0, TIRAGE_INFINI)
+    const murLoc = buildMurPlan(long, g, DEBUT, 0)
+
+    // On ne décale que `d` : longueurs, rampes et lignes ne bougent pas.
+    const glisse = <T extends { d: number }>(xs: T[]): T[] =>
+      xs.map((x) => ({ ...x, d: x.d + base }))
+
+    const obst = glisse(obstLoc)
+    const plats = glisse(platsLoc)
+    this.plan.push(...obst)
+    this.plateformePlan.push(...plats)
+    this.parcheminPlan.push(...glisse(parchLoc))
+    this.jarrePlan.push(...glisse(jarreLoc))
+    this.murPlan.push(...glisse(murLoc))
+    // Les bots LISENT le plan pour esquiver : il doit grandir avec la piste.
+    this.planBots.push(...obst, ...commeObstacles(plats))
+
+    this.bord += long
+    this.tronçons++
   }
 
   /**
@@ -721,6 +1076,19 @@ export class Track {
    * Le plan complet de la course. Les bots le LISENT pour esquiver : ils ne
    * voient pas la piste, ils la connaissent — comme un pilote son circuit.
    */
+  /**
+   * ♾️ Le décor à cette distance — le MÊME que celui que la piste dessine.
+   *
+   * Le jeu en a besoin pour l'ambiance sonore (feu, oiseaux). Il la calculait
+   * lui-même avec `indexBiome`, ce qui marchait tant que l'ordre des décors
+   * était fixe ; depuis qu'il est tiré au sort, seule la piste le connaît — et
+   * l'entendre le crépitement du village dans la neige serait pire que pas de
+   * son du tout.
+   */
+  biomeA(distance: number): number {
+    return this.biomeDe(distance)
+  }
+
   obstaclesPrevus(): readonly PlannedObstacle[] {
     return this.planBots
   }
@@ -797,7 +1165,7 @@ export class Track {
      * le maillage, pour que le dessin et la règle ne puissent pas diverger.
      */
     return (
-      BIOMES[indexBiome(p.d, this.courseLength)].plateformeAjouree === true &&
+      BIOMES[this.biomeDe(p.d)].plateformeAjouree === true &&
       p.rampe === 0
     )
   }
@@ -1255,7 +1623,38 @@ export class Track {
     // On repeint d'après la distance PARCOURUE, jamais par accumulation : si une
     // image saute ou si l'on rejoint une course en retard, la couleur est juste
     // malgré tout. Même principe que la ligne d'arrivée plus bas.
-    const amb = enCourse ? ambianceA(distance, this.courseLength) : ambianceA(0, 1)
+    // ♾️ En infini, l'ambiance boucle avec les biomes (cf. biomeDe).
+    // ♾️ En infini, l'ambiance suit le MÊME tirage que les décors (ordreSlot) :
+    // sans ça, on courrait dans la neige sous la lumière orange du village.
+    /*
+     * 🎓 ⚠️ L'AMBIANCE AUSSI SUIT LE DÉCOR IMPOSÉ.
+     *
+     * Le décor lisait déjà `biomeDe`, mais les couleurs — brume, sol, lumière —
+     * passent par `ambianceA`, qui a son propre calcul. Vu à l'écran : le
+     * tutoriel se jouait sur la neige SOUS LA LUMIÈRE ORANGE DU VILLAGE. Le
+     * fichier des biomes met en garde contre exactement ça, et l'on y est tombé
+     * en ajoutant un troisième chemin.
+     *
+     * Le créneau renvoie toujours le même biome : le fondu n'a donc rien à
+     * fondre, et la couleur ne bouge plus de la première à la dernière image.
+     */
+    /*
+     * ⚠️ Le décor imposé vaut AUSSI hors course.
+     *
+     * Sur la grille de départ, l'ambiance retombait sur `ambianceA(0, 1)` —
+     * donc sur le premier biome, la bambouseraie. Vu à l'écran : le tutoriel
+     * expliquait le départ canon devant une forêt, puis basculait sur la neige
+     * au premier mètre. Un décor qui change au moment où l'on part se lit
+     * comme un défaut d'affichage.
+     */
+    const amb =
+      this.biomeImpose >= 0
+        ? ambianceA(0, 1, () => this.biomeImpose)
+        : enCourse
+          ? this.cycle > 0
+            ? ambianceA(distance, this.cycle, (k) => this.ordreSlot(k))
+            : ambianceA(distance, this.courseLength)
+          : ambianceA(0, 1)
     this.brume.color.copy(amb.brume)
     this.brume.near = amb.brumeNear
     this.brume.far = amb.brumeFar
@@ -1299,7 +1698,7 @@ export class Track {
      * planter le décor en avance pour qu'il ait le temps d'apparaître dans la
      * brume.
      */
-    const devant = enCourse ? indexBiome(distance + LOOKAHEAD, this.courseLength) : 0
+    const devant = enCourse ? this.biomeDe(distance + LOOKAHEAD) : 0
     const biome = BIOMES[devant]
     /*
      * ⚠️ Aucun offset au premier semis.
@@ -1309,15 +1708,31 @@ export class Track {
      * Semer dès `parcouru - 10` (un peu derrière, pour couvrir ce qu'on voit
      * aussi en se retournant) fait exister la forêt dès le premier instant.
      */
-    if (this.prochainDecor === 0) this.prochainDecor = parcouru - 10
+if (this.prochainDecor === 0) this.prochainDecor = parcouru - 10
     while (this.prochainDecor <= parcouru + LOOKAHEAD) {
+      /*
+       * ⚠️ L'ÉCARTEMENT EST LE LEVIER DES APPELS DE DESSIN.
+       *
+       * Un massif_visible = deux appels de dessin (le solide, le feuillage), et
+       * le nombre de massifs dans le champ est inversement proportionnel à
+       * l'écartement. C'est donc LE seul réglage qui baisse réellement le pic —
+       * le nombre de pixels, lui, ne change rien à un appel de dessin.
+       *
+       * ⚠️ Et l'écartement ne peut pas non plus être le SEUL levier : en
+       * doublant l'écart, on ne fait pas que réduire le nombre de massifs, on
+       * ÉLOIGNE le décor de la caméra et on fait disparaître les tiges
+       * proches — celles qui donnent la densité au premier plan. Les deux
+       * briquetés ensemble : l'écartement pour les appels, `densiteDecor` pour
+       * la matière.
+       */
+      const ecart = biome.ecartDecor * this.budget
       // Un élément de chaque côté, mais jamais à la même distance : deux rangées
       // symétriques feraient une allée de cimetière, pas une forêt.
       for (const cote of [-1, 1]) {
-        const d = this.prochainDecor + (cote < 0 ? 0 : biome.ecartDecor * 0.5)
+        const d = this.prochainDecor + (cote < 0 ? 0 : ecart * 0.5)
         this.spawnDecor(devant, cote, -(d - parcouru))
       }
-      this.prochainDecor += biome.ecartDecor
+this.prochainDecor += ecart
     }
 
     /*
@@ -1348,9 +1763,16 @@ export class Track {
     }
 
     if (distance >= 0) {
-      // La ligne d'arrivée est TOUJOURS placée d'après la distance parcourue :
-      // impossible qu'elle se désynchronise.
-      this.finish.position.z = -(this.courseLength - distance)
+      /*
+       * ♾️ On coud le tronçon suivant AVANT de faire apparaître quoi que ce
+       * soit. Le seuil garde une longueur d'avance sur `LOOKAHEAD` : cousu
+       * juste à temps, les obstacles du nouveau tronçon naîtraient DANS le
+       * champ de vision, sous les yeux du joueur.
+       */
+      if (this.cycle > 0 && distance + LOOKAHEAD * 2 > this.bord) this.etendre()
+
+      // (En infini, il n'y a pas de ligne d'arrivée à placer.)
+      if (this.cycle === 0) this.finish.position.z = -(this.courseLength - distance)
 
       // Fait apparaître les obstacles prévus qui entrent dans notre champ de vision
       while (
@@ -1361,7 +1783,7 @@ export class Track {
         // L'obstacle porte l'habillage du biome où il SE TROUVE, pas de celui
         // où l'on court : il apparaît 85 m devant, parfois de l'autre côté
         // d'une frontière.
-        this.spawn(p.kind, p.lane, -(p.d - distance), indexBiome(p.d, this.courseLength))
+        this.spawn(p.kind, p.lane, -(p.d - distance), this.biomeDe(p.d))
         this.planIdx++
       }
 
@@ -1418,15 +1840,30 @@ export class Track {
    * barrière transforme le joli en injuste.
    */
   private spawnDecor(biome: number, cote: number, z: number) {
-    let dec = this.decors.find((d) => !d.active && d.biome === biome)
+    /*
+     * ⚠️ LE POOL EST INDEXÉ PAR BIOME **ET PAR CÔTÉ**.
+     *
+     * Il ne l'était que par biome, et les deux bords y puisaient. Or la boucle
+     * d'apparition demande TOUJOURS la gauche en premier (`for (const cote of
+     * [-1, 1])`) et `find` rend le premier libre : un massif remarquable — une
+     * maison, disons — placé tôt dans le tableau partait donc
+     * systématiquement à gauche. Symptôme observé en jeu : des maisons d'un
+     * seul côté de la piste, jamais de l'autre.
+     *
+     * Séparer les deux réserves supprime la préférence, et permet en prime aux
+     * deux bords de ne pas se ressembler (cf. `fabriqueDecor`, qui reçoit
+     * désormais le côté).
+     */
+    let dec = this.decors.find((d) => !d.active && d.biome === biome && d.cote === cote)
     if (!dec) {
       dec = {
-        mesh: BIOMES[biome].fabriqueDecor(this.graineDecor),
+        mesh: BIOMES[biome].fabriqueDecor(this.graineDecor, cote),
         biome,
+        cote,
         active: false,
       }
       this.decors.push(dec)
-      this.scene.add(dec.mesh)
+      this.groupe.add(dec.mesh)
     }
     /*
      * ⚠️ 5,6 m du centre, pas 7.
@@ -1454,13 +1891,24 @@ export class Track {
      * l'éclairage, et retourne aussi la profondeur : la même touffe recyclée à
      * droite puis à gauche ne se lit pas comme un copier-coller.
      */
-    dec.mesh.rotation.y = cote < 0 ? Math.PI : 0
+dec.mesh.rotation.y = cote < 0 ? Math.PI : 0
+    /*
+     * ⚠️ LE GROUPÉ NE REMPLACE PAS CE `visible = true`.
+     *
+     * Le groupe règle le MENU ; ici, on parle du RECYCLAGE, qui est une autre
+     * affaire : un massif réutilisé sortait de sa réserve `visible = false`, et
+     * sans cette ligne il y resterait. La forêt perdrait ses massifs au fil de
+     * la course — un par un, sans bruit.
+     *
+     * Les deux cohabitent : si le groupe est caché (au menu), l'enfant peut
+     * dire `visible = true` sans rien montrer, puisque la visibilité se
+     * MULTIPLIE de proche en proche. C'est tout l'intérêt d'un parent unique.
+     */
     dec.mesh.visible = true
     dec.active = true
   }
-
   private spawnPlateforme(p: PlannedPlateforme, z: number) {
-    const biome = indexBiome(p.d, this.courseLength)
+    const biome = this.biomeDe(p.d)
     /*
      * 🎋 Le pool est indexé par biome ET par VARIANTE.
      *
@@ -1493,7 +1941,7 @@ export class Track {
         active: false,
       }
       this.plateformes.push(pf)
-      this.scene.add(pf.mesh, pf.rampe, pf.nez)
+      this.groupe.add(pf.mesh, pf.rampe, pf.nez)
     }
     pf.plan = p
     // Le maillage est bâti sur 1 m de long, centré : on l'étire et on le recule
@@ -1527,13 +1975,13 @@ export class Track {
     // Il prend la matière du biome qu'il TRAVERSE, pas celle où l'on court :
     // un mur long de 40 m apparaît 125 m devant, parfois de l'autre côté d'une
     // frontière.
-    const biome = indexBiome(p.d, this.courseLength)
+    const biome = this.biomeDe(p.d)
     let m = this.murs.find((m) => !m.active && m.biome === biome)
     if (!m) {
       const habille = BIOMES[biome].fabriqueMur
       m = { mesh: habille ? habille() : makeMurMesh(biome), biome, active: false }
       this.murs.push(m)
-      this.scene.add(m.mesh)
+      this.groupe.add(m.mesh)
     }
     // Le maillage est bâti sur 1 m : on l'étire à la longueur voulue. Il est
     // centré en z, d'où le décalage d'une demi-longueur.
@@ -1559,9 +2007,10 @@ export class Track {
     if (!b) {
       b = { mesh: habille(), biome, active: false }
       this.barrieres.push(b)
-      this.scene.add(b.mesh)
+      this.groupe.add(b.mesh)
     }
-    b.mesh.position.set(cote * MUR_X, 0, z)
+b.mesh.position.set(cote * MUR_X, 0, z)
+    // Même raison que pour les massifs : ici c'est le recyclage, pas le menu.
     b.mesh.visible = true
     b.active = true
   }
@@ -1607,7 +2056,7 @@ export class Track {
         active: false,
       }
       this.jarres.push(j)
-      this.scene.add(j.mesh)
+      this.groupe.add(j.mesh)
     }
     j.parchemin = p.parchemin
     // Le trésor suit le plan, pas le maillage recyclé : deux pots verts d'une
@@ -1670,7 +2119,7 @@ export class Track {
    * la contourner, ou payer. Et en vol on passe au-dessus : une chaîne bien
    * menée traverse tout sans jamais toucher une seule jarre.
    */
-  heurteJarre(playerBox: THREE.Box3): boolean {
+  heurteJarre(playerBox: THREE.Box3): { parchemin: ParcheminKind | null } | null {
     const box = new THREE.Box3()
     for (const j of this.jarres) {
       if (!j.active) continue
@@ -1680,10 +2129,15 @@ export class Track {
       if (box.intersectsBox(playerBox)) {
         j.active = false
         j.mesh.visible = false
-        return true
+        /*
+         * On dit ce qu'elle cachait, et c'est à l'appelant d'en décider. En
+         * course, percuter une dorée ne rapporte rien — c'est la lame qui
+         * paie ; le tutoriel, lui, donne le rouleau quand même (cf. main.ts).
+         */
+        return { parchemin: j.kind === 'doree' ? j.parchemin : null }
       }
     }
-    return false
+    return null
   }
 
   private spawnRouleau(lane: number, z: number) {
@@ -1691,7 +2145,7 @@ export class Track {
     if (!r) {
       r = { mesh: makeRouleauMesh(), active: false }
       this.rouleaux.push(r)
-      this.scene.add(r.mesh)
+      this.groupe.add(r.mesh)
     }
     r.mesh.position.x = LANES[lane]
     r.mesh.position.z = z
@@ -1714,7 +2168,9 @@ export class Track {
       if (box.intersectsBox(playerBox)) {
         r.active = false
         r.mesh.visible = false
-        return tirerParchemin() // Math.random : mon tirage, rien qu'à moi
+        // Math.random : mon tirage, rien qu'à moi. ♾️ La course sans fin puise
+        // dans une table restreinte — `cycle` la désigne déjà (cf. TIRAGE_INFINI).
+        return tirerParchemin(Math.random, this.cycle > 0 ? TIRAGE_INFINI : TIRAGE)
       }
     }
     return null
@@ -1733,7 +2189,7 @@ export class Track {
         active: false,
       }
       this.obstacles.push(o)
-      this.scene.add(o.mesh)
+      this.groupe.add(o.mesh)
     }
     o.mesh.position.x = LANES[lane]
     o.mesh.position.z = z
@@ -1762,6 +2218,46 @@ export class Track {
       if (box.intersectsBox(playerBox)) return o.kind
     }
     return null
+  }
+
+  /**
+   * ————— 🎯 Le kunai fait sauter le mur qui vient —————
+   *
+   * Détruit le mur ESCALADABLE le plus proche devant, et rend sa position pour
+   * qu'on y pose l'explosion. `null` s'il n'y en a aucun à portée.
+   *
+   * ⚠️ Les murs SEULEMENT. Ni barrière, ni barre haute, ni plateforme : celles-là
+   * se sautent ou se glissent, elles ne coûtent rien à qui les lit à temps. Le
+   * mur est le seul obstacle qu'on ne peut PAS franchir proprement — on
+   * l'escalade, et l'escalade se paie en vitesse. Un kunai qui ferait sauter
+   * n'importe quoi rendrait le rouleau meilleur au hasard des tirages ; limité
+   * au mur, il répond toujours à la même question : « celui-là, je ne veux pas
+   * le grimper ».
+   *
+   * On vise le PLUS PROCHE devant (z négatif, le plus grand). Détruire un mur
+   * qu'on ne voit pas encore ne se lirait pas comme un effet.
+   *
+   * ⚠️ ET IL VA TOUT DROIT. `x` est la ligne du lanceur : seuls les murs de SA
+   * voie sautent. Une lame qui part en biais chercher le mur d'à côté ne se
+   * lirait pas — on la voit filer devant soi — et elle rendrait le rouleau
+   * meilleur qu'il n'y paraît : il faudrait deviner ce qu'il va choisir.
+   * Tout droit, on sait exactement ce qu'on détruit avant d'appuyer.
+   */
+  detruireMurDevant(x: number, portee = 70): THREE.Vector3 | null {
+    let cible: Obstacle | null = null
+    for (const o of this.obstacles) {
+      if (!o.active || o.kind !== 'mur') continue
+      // Sa ligne, et rien d'autre. Les voies sont écartées de 2 m : 1 m de
+      // tolérance reconnaît la sienne sans jamais mordre sur la voisine.
+      if (Math.abs(o.mesh.position.x - x) > 1) continue
+      const z = o.mesh.position.z
+      if (z > 0 || z < -portee) continue // derrière nous, ou hors de portée
+      if (!cible || z > cible.mesh.position.z) cible = o
+    }
+    if (!cible) return null
+    cible.active = false
+    cible.mesh.visible = false
+    return cible.mesh.position.clone()
   }
 
   /**
@@ -1796,14 +2292,24 @@ export class Track {
 export function buildPlan(
   length: number,
   seed: number,
-  plateformes: PlannedPlateforme[] = []
+  plateformes: PlannedPlateforme[] = [],
+  /**
+   * Où commencent les obstacles, et combien de mètres restent libres à la fin.
+   *
+   * ⚠️ Les valeurs par défaut sont celles d'une COURSE : on se chauffe 45 m,
+   * et les 120 derniers sont dégagés pour le sprint. En mode INFINI, chaque
+   * tronçon est recousu au précédent — garder ces marges creuserait un vide de
+   * plus de 150 m à chaque raccord, comme un hoquet régulier tous les cycles.
+   */
+  depart = 45,
+  garde = SPRINT_ZONE
 ): PlannedObstacle[] {
   const rng = mulberry32(seed)
   const kinds: Kind[] = ['saut', 'glissade', 'mur']
   const plan: PlannedObstacle[] = []
 
-  let d = 45 // premiers mètres tranquilles pour se chauffer
-  while (d < length - SPRINT_ZONE) {
+  let d = depart // (45 m en course : premiers mètres tranquilles pour se chauffer)
+  while (d < length - garde) {
     /*
      * ⚠️ Les PLATEFORMES sont posées en premier, et les obstacles se rangent
      * autour. L'ordre inverse — obstacles d'abord, plateformes dans les trous —
@@ -1849,13 +2355,15 @@ export function buildPlan(
 function buildParcheminPlan(
   length: number,
   seed: number,
-  obstacles: PlannedObstacle[]
+  obstacles: PlannedObstacle[],
+  depart = 120,
+  garde = SPRINT_ZONE + 15
 ): PlannedParchemin[] {
   const rng = mulberry32(seed ^ 0x5f3a7c1d)
   const plan: PlannedParchemin[] = []
 
-  let d = 120 // on laisse le temps de prendre sa vitesse
-  while (d < length - SPRINT_ZONE - 15) {
+  let d = depart // (120 m en course : le temps de prendre sa vitesse)
+  while (d < length - garde) {
     // Un rouleau collé à une barrière serait un piège : il faudrait se blesser
     // pour l'attraper. On ne cherche PAS un trou vide — les rangées tombent
     // tous les 10-17 m, il n'en existe pas toujours. On cherche une LIGNE que
@@ -1930,15 +2438,33 @@ export function buildJarrePlan(
   length: number,
   seed: number,
   obstacles: PlannedObstacle[],
-  avecPots = true
+  avecPots = true,
+  depart = 90,
+  garde = SPRINT_ZONE + 30,
+  /**
+   * ⚠️ LA TABLE DE SORTS DE LA JARRE DORÉE.
+   *
+   * Elle tirait dans `TIRAGE`, toujours, quel que soit le mode — si bien qu'en
+   * course sans fin une dorée rendait poison, miroir, fumigène ou chaînes,
+   * c'est-à-dire précisément les sorts qu'on avait retirés des rouleaux. Le
+   * ramassage promettait quatre pouvoirs et en donnait dix.
+   *
+   * Le banc ne l'avait pas vu : il vérifiait `tirerParchemin`, et la dorée ne
+   * passe pas par là.
+   *
+   * ⚠️ Le nombre d'appels à `rng()` ne change PAS avec la table — un seul dans
+   * les deux cas. Le plan reste une pure fonction de la graine, et deux joueurs
+   * en duel voient la même piste.
+   */
+  sorts: readonly ParcheminKind[] = TIRAGE
 ): PlannedJarre[] {
   const rng = mulberry32(seed ^ 0x2b91e6a7)
   const plan: PlannedJarre[] = []
   /** Les jarres qui POURRAIENT devenir dorées (jamais la 1re d'une grappe). */
   const eligibles: number[] = []
 
-  let d = 90 // le temps d'avoir pris sa vitesse
-  while (d < length - SPRINT_ZONE - 30) {
+  let d = depart // (90 m en course : le temps d'avoir pris sa vitesse)
+  while (d < length - garde) {
     const taille = 2 + Math.floor(rng() * 3) // 2 à 4 jarres
     // L'écart SUIT la période du rebond à cet endroit de la course : on
     // retombe pile sur la jarre suivante. Comme la vitesse de croisière monte
@@ -1969,7 +2495,7 @@ export function buildJarrePlan(
     // La grappe doit tenir ENTIÈREMENT dans le 2ᵉ acte. Une jarre posée dans
     // la zone de sprint serait incassable — le combat y est éteint — donc on
     // arrête d'en poser dès que la grappe déborderait.
-    if (d + ecart * (taille - 1) >= length - SPRINT_ZONE) break
+    if (d + ecart * (taille - 1) >= length - garde) break
 
     if (lane >= 0) {
       // Une grappe sur trois cache une dorée, jamais en première position :
@@ -1980,7 +2506,7 @@ export function buildJarrePlan(
           d: d + ecart * i,
           lane,
           kind: i === doree ? 'doree' : 'vide',
-          parchemin: TIRAGE[Math.floor(rng() * TIRAGE.length)],
+          parchemin: sorts[Math.floor(rng() * sorts.length)],
         })
         if (i > 0) eligibles.push(plan.length - 1)
       }
@@ -2113,12 +2639,17 @@ function commeObstacles(plateformes: PlannedPlateforme[]): PlannedObstacle[] {
  * Graine décalée (`^`) : sans ça les plateformes tomberaient sur les mêmes
  * points que tout le reste.
  */
-export function buildPlateformePlan(length: number, seed: number): PlannedPlateforme[] {
+export function buildPlateformePlan(
+  length: number,
+  seed: number,
+  depart = 200,
+  garde = SPRINT_ZONE + 40
+): PlannedPlateforme[] {
   const rng = mulberry32(seed ^ 0x3fa17c05)
   const plan: PlannedPlateforme[] = []
 
-  let d = 200 // le temps d'avoir compris la course avant d'en changer les règles
-  while (d < length - SPRINT_ZONE - 40) {
+  let d = depart // (200 m en course : le temps de comprendre avant d'en changer les règles)
+  while (d < length - garde) {
     /*
      * Un CONVOI : une à trois plateformes à la suite, toutes à hauteur de mur,
      * séparées de trous qu'on franchit d'un saut.
@@ -2187,7 +2718,7 @@ export function buildPlateformePlan(length: number, seed: number): PlannedPlatef
     const lane = dispo.length > 1 ? dispo[Math.floor(rng() * dispo.length)] : -1
 
     // Tout doit tenir hors de la zone de sprint, où l'on ne peut plus swiper.
-    if (d + portee >= length - SPRINT_ZONE) break
+    if (d + portee >= length - garde) break
 
     if (lane >= 0) {
       let dd = d
@@ -2338,12 +2869,17 @@ const NEZ_EP = 0.05
  * Graine décalée (`^`) : sans ça les murs tomberaient sur les mêmes points
  * que les obstacles, les rouleaux et les jarres.
  */
-export function buildMurPlan(length: number, seed: number): PlannedMur[] {
+export function buildMurPlan(
+  length: number,
+  seed: number,
+  depart = 140,
+  garde = SPRINT_ZONE + 50
+): PlannedMur[] {
   const rng = mulberry32(seed ^ 0x7d3e5b19)
   const plan: PlannedMur[] = []
 
-  let d = 140 // le temps d'avoir pris sa vitesse et compris la course
-  while (d < length - SPRINT_ZONE - 50) {
+  let d = depart // (140 m en course : le temps d'avoir pris sa vitesse)
+  while (d < length - garde) {
     plan.push({
       d,
       longueur: 26 + rng() * 16,

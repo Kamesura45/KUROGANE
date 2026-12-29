@@ -56,6 +56,16 @@ export interface SalonInfo {
  */
 export interface LobbyView {
   code: string
+  /**
+   * 💬 L'identifiant Colyseus de la salle — celui qui distingue VRAIMENT
+   * deux salons.
+   *
+   * ⚠️ `code` ne suffit pas : toutes les parties rapides portent le code
+   * `PUBLIC`. Deux salons rapides différents ont donc le même code, et le
+   * chat de l'un se serait déversé dans l'autre — précisément le défaut
+   * signalé. `roomId`, lui, est unique par salle et par vie de salle.
+   */
+  salle: string
   isPublic: boolean
   hostId: string
   phase: string // lobby | countdown | racing | results
@@ -111,6 +121,13 @@ export interface Identity {
   skin?: string
   /** Le jeton de session : dit au serveur quel compte crediter. */
   token?: string | null
+  /**
+   * 🌍 D'où le joueur se déclare. Voyage avec l'identité plutôt que par une
+   * route à part : c'est une facon de se presenter, au meme titre que le pseudo
+   * et le guerrier, et ca evite un aller-retour de plus au moment de l'arrivee.
+   */
+  pays?: string
+  region?: string
 }
 
 export const WS_URL: string =
@@ -347,6 +364,7 @@ export class Net {
 
     const view: LobbyView = {
       code: state.code ?? '',
+      salle: this.room?.roomId ?? '',
       isPublic: state.isPublic ?? false,
       hostId: state.hostId ?? '',
       phase: state.phase ?? 'lobby',

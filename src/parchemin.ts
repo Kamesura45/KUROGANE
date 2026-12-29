@@ -69,6 +69,23 @@ export const TIRAGE: ParcheminKind[] = [
 ]
 
 /**
+ * ————— ♾️ Ce que la course sans fin fait tomber —————
+ *
+ * Quatre rouleaux seulement. Les six autres visent un ADVERSAIRE ou parent un
+ * sort reçu — or on y court seul : ils tomberaient sur une cible qui n'existe
+ * pas. Un rouleau sur deux sans effet, ce n'est pas un mode plus difficile,
+ * c'est un ramassage qui ment.
+ *
+ * Les quatre gardés sont ceux qui agissent sur SOI, contre la piste :
+ *   · 🛡️ l'armure, qui encaisse sans que le coup compte ;
+ *   · 🕊️ le saut de la grue, pour rattraper un obstacle mal lu ;
+ *   · 🍵 le thé, qui nettoie les afflictions ;
+ *   · 🎯 le kunai, qui fait sauter le mur devant soi ;
+ *   · 🌀 le vent du Nord, qui pousse.
+ */
+export const TIRAGE_INFINI: ParcheminKind[] = ['armure', 'grue', 'the', 'kunai', 'vent']
+
+/**
  * Le tirage d'un parchemin, AU MOMENT DU RAMASSAGE — pas à la génération de la
  * piste. C'est ce qui évite que tout le monde décroche le même pouvoir sur la
  * même boîte : les rouleaux sont aux mêmes endroits pour tous (piste partagée),
@@ -77,15 +94,33 @@ export const TIRAGE: ParcheminKind[] = [
  * `rng` : Math.random pour un vrai joueur (chacun son tirage) ; le générateur
  * à graine d'un bot, pour qu'il reste rejouable tout en tirant AILLEURS.
  */
-export function tirerParchemin(rng: () => number = Math.random): ParcheminKind {
-  return TIRAGE[Math.floor(rng() * TIRAGE.length)]
+export function tirerParchemin(
+  rng: () => number = Math.random,
+  /** La table où puiser — restreinte en course sans fin (cf. TIRAGE_INFINI). */
+  table: ParcheminKind[] = TIRAGE
+): ParcheminKind {
+  return table[Math.floor(rng() * table.length)]
 }
 
 /** Les sorts qui partent chez quelqu'un d'autre — les seuls que le serveur relaie. */
 export const OFFENSIFS: ParcheminKind[] = ['kunai', 'kusarigama', 'fumigene', 'senbon', 'onmyoji']
 
-/** Les afflictions que le 🍵 Thé Purificateur nettoie. */
-export const AFFLICTIONS: ParcheminKind[] = ['kusarigama', 'fumigene', 'senbon']
+/*
+ * ⚠️ IL N'Y A PLUS DE TABLE `AFFLICTIONS`, ET C'EST MIEUX.
+ *
+ * Elle listait ici `['kusarigama', 'fumigene', 'senbon']` — ce que le
+ * 🍵 Thé Purificateur nettoie. Personne ne la lisait : le thé mettait à zéro
+ * trois MINUTEURS, écrits à la main dans main.ts.
+ *
+ * C'est-à-dire deux listes du même ensemble, dont une seule fait le travail.
+ * Le jour où une quatrième affliction est arrivée, on l'a ajoutée au minuteur
+ * et oubliée dans la table — et la table, que personne ne lisait, n'a rien dit.
+ * Une recopie ne ment jamais quand on la relit ; elle ment quand on écrit à
+ * côté d'elle, ce qui est précisément le moment où personne ne la relit.
+ *
+ * ⚠️ LA VRAIE LISTE, C'EST LÀ-BAS : les trois `xxxFin = 0` du bloc `the`, dans
+ * main.ts. C'est celle qu'il faut lire avant d'ajouter une affliction.
+ */
 
 /** On ne porte jamais plus de 2 rouleaux : le 3e ramassage est ignoré. */
 export const SLOTS_MAX = 2

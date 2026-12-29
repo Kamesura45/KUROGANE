@@ -5,9 +5,6 @@
 > Incarne **Yasuke**, le samouraï africain d'Oda Nobunaga, et fonce vers le
 > torii sacré avant ton rival.
 
-Jeu créé en 2 jours, en duo (un chef de projet de 15 ans 🥷 + un co-pilote),
-avec Claude Code comme développeur.
-
 ---
 
 ## 🎮 Le jeu
@@ -38,8 +35,11 @@ avec Claude Code comme développeur.
 - 💬 **Chat de salon** en attendant le départ
 - 🏋️ Mode **entraînement solo** contre **1 à 4 rivaux** (voir
   [le roster](#-les-rivaux-dentraînement)), avec record personnel sauvegardé
+- ♾️ Mode **course sans fin** : pas de ligne d'arrivée, pas de rivaux. **Cinq
+  obstacles encaissés et les flammes te rattrapent** — on marque en mètres
+  ([voir le mode](#️-la-course-sans-fin))
 - 🏆 **Le classement**, en trois lectures : **Mondial** (le meilleur temps de
-  chaque joueur), **Local** (tes temps sur cet appareil) et **Récentes** (tes
+  chaque joueur), **Géo** (les meilleurs d'un pays, d'un département ou d'une ville qu'on choisit) et **Récentes** (tes
   dernières courses). Seules les courses **en ligne** entrent au mondial — ce
   sont les seules dont le serveur chronomètre lui-même
   ([voir pourquoi](#-le-classement--pourquoi-le-solo-ny-entre-pas))
@@ -72,8 +72,61 @@ avec Claude Code comme développeur.
 | Changer de ligne | Swipe ⬅️ ➡️ | ← → ou Q D |
 | Sauter | Swipe ⬆️ | ↑, Z ou Espace |
 | Glisser | Swipe ⬇️ | ↓ ou S |
+| 🪂 Plonger en glissade | En l'air, swipe ⬇️ | En l'air, ↓ ou S |
 | Lancer le sort | Double-tap | E |
 | 🔥 Sprint final | Martèle l'écran | Espace ou clic |
+
+### 🪂 La glissade en plein saut
+
+Le même geste, en l'air, n'est plus le même mouvement : on **plonge**, et la
+chute se termine en **glissade de 5 secondes**.
+
+| | au sol | en plein saut |
+|---|---|---|
+| Durée | 0,55 s × le style du guerrier | **5 s**, pour tout le monde |
+| Retombée | — | **63 % plus rapide** qu'une chute libre (mesuré : 0,32 s → 0,12 s depuis 2,18 m) |
+| Boîte de collision | réduite | réduite (1,45 m → **0,63 m**) |
+
+**Ce n'est pas une esquive gratuite, c'est un échange.** Couché, tout ce qui
+se passe au-dessus de toi te rate — et tout ce qui se franchit par-dessus
+devient un mur, puisque tu ne sautes plus. Cinq secondes à pleine vitesse font
+une centaine de mètres dans cette posture. **Sauter** te relève avant la fin :
+c'est la sortie de secours, et elle est immédiate.
+
+Trois décisions valent d'être dites, parce qu'elles se voient à la manette :
+
+- **La glissade démarre à l'appui, pas à l'atterrissage.** `action()` fait
+  passer « glissade » avant « saut », donc le corps s'aplatit dès la touche
+  enfoncée. L'armer au contact du sol aurait laissé une demi-seconde sans le
+  moindre signe que le geste avait été entendu.
+- **Le plongeon reste.** Sans lui, on flotterait cinq secondes en position
+  couchée : la manœuvre servirait à esquiver *en l'air* au lieu de plaquer au
+  sol. Il faut retomber vite pour que la glissade se joue là où elle a un sens.
+- **La durée est PLATE**, sans `fighter.slide`. Ce multiplicateur porterait
+  Sasuke (1,6) à huit secondes. Un chiffre annoncé au joueur ne doit pas
+  dépendre du guerrier qu'il a pris.
+
+⚠️ **En ligne, le plafond de durée a suivi.** `opponent.ts` bornait une
+glissade reçue à 1,5 s — assez pour la glissade au sol, plus pour celle-ci :
+un adversaire se serait relevé sous nos yeux pendant qu'il glissait encore chez
+lui. Le plafond vaut désormais `SLIDE_AIR`. Il ne protège pas d'un joueur
+maladroit mais d'un **client truqué** : une durée envoyée à 9 999 laisserait un
+concurrent couché — donc dans une boîte réduite — pour le reste de la course.
+
+#### Le banc
+
+```bash
+npm run glissade:test
+```
+
+Rien de tout cela ne se vérifie à l'œil : cinq secondes passent vite, la boîte
+de collision est invisible, et un corps aplati ne se chronomètre pas en le
+regardant. Le banc rejoue les séquences image par image avec le vrai `Player`.
+
+⚠️ Sa première version mesurait le plongeon **dès la deuxième image du saut** :
+on était encore à 22 cm du sol, la chute prenait 0,02 s, et le contrôle passait
+sans rien prouver — n'importe quoi serait tombé aussi vite de si bas. Il monte
+maintenant jusqu'au sommet et compare à une chute libre depuis la même hauteur.
 
 ## 🚀 Lancer le jeu
 
@@ -113,6 +166,9 @@ kurogane/
 │   ├── parchemin.ts    Le catalogue des sorts et tous leurs réglages
 │   ├── bot.ts          Les rivaux d'entraînement : esquive scriptée, parchemins
 │   ├── scores.ts       🏆 Les meilleurs temps gardés sur l'appareil
+│   ├── settings.ts     Les réglages gardés sur le téléphone + l'échelle de qualité
+│   ├── oiseaux.ts      🐦 Les volées de la bambouseraie (une volée = un maillage)
+│   ├── pays.ts         🌍 Les 194 pays, leurs régions et leurs villes
 │   ├── catalogue.ts    🏮 Le banc d'essai : tout ce que le jeu sait fabriquer
 │   ├── net.ts          La connexion au serveur : rejoindre, envoyer, recevoir
 │   ├── input.ts        Clavier + swipes + double-tap + martèlement du sprint
@@ -124,7 +180,8 @@ kurogane/
 ├── animation/          Les .fbx Mixamo déposés (la SOURCE des mouvements)
 ├── tools/
 │   ├── cuire-anims.mjs    La cuisson : .fbx → anims-cuites.json
-│   └── verifier-anims.ts  Le contrôle anatomique des mouvements reciblés
+│   ├── verifier-anims.ts  Le contrôle anatomique des mouvements reciblés
+│   └── verifier-infini.ts ♾️ La piste sans fin : coutures, biomes, équité
 └── server/
     └── src/
         ├── index.ts    Démarrage du serveur (port 2567) + les routes /api
@@ -161,7 +218,10 @@ taillés **une seule fois** : **118 → 71 matériaux**, **318 → 270 géométr
 > en commun ferait déteindre un objet sur tous les autres.
 
 ```bash
+# Un seul cran (Maxi par défaut)
 node --import ./tools/resolveur-ts.mjs tools/mesurer-scene.ts
+# Les cinq crans, sur la même course et la même graine — le seul moyen de comparer
+node --import ./tools/resolveur-ts.mjs tools/mesurer-scene.ts tous
 ```
 
 ## 🎋 Les plateformes arrêtent — et la bambouseraie en a DEUX
@@ -249,6 +309,11 @@ Six défauts réparés, tous invisibles au typage :
 npm run plateformes:test   # 27 plateformes sur une vraie course : 21 arrêtent,
                            # 6 laissent passer dessous, 27 portent sur le dessus
 npm run mur:test           # le flanc bloque de côté, la voie est libre au nez
+npm run glissade:test      # la glissade au sol (0,55 s) et celle en vol (5 s)
+npm run sprint:test        # pendant le sprint, clavier et tactile se taisent
+                           # pareil — et la zone est bien vide d'obstacles
+npm run bambous:test       # la forêt a un bord ? le couloir est-il libre ? les
+                           # cinq crans de qualité gardent-ils leur lisière ?
 ```
 
 ## ⛩️ Le portique et sa forme creuse
@@ -282,6 +347,1030 @@ npm run torii:test   # aucun saut ne doit heurter le portique, et les 3 voies
                      # plus les 2 couloirs de paroi doivent rester libres
 ```
 
+## 📈 Ce que coûte vraiment le jeu
+
+```bash
+npm run endurance
+```
+
+Avant d'optimiser quoi que ce soit, on mesure. Le banc fait courir la VRAIE
+piste sur 20 km — un quart d'heure de course sans fin — et relève tout du long :
+
+| distance | µs/image | plan | réserve d'obstacles |
+|---|---|---|---|
+| 2 km | 46,8 | 333 | 46 |
+| 10 km | 3,3 | 1 027 | 63 |
+| 20 km | 3,0 | 1 879 | 66 |
+
+**La simulation ne dérive pas** : 3 µs par image après 20 km, contre 46 au
+premier palier — et ces 46 sont le temps de chauffe du compilateur, pas une
+lenteur. **Les réserves de maillages plafonnent** (46 → 66), donc le recyclage
+fait son travail : rien ne fuit vers la mémoire vidéo.
+
+⚠️ **Les plans, eux, grandissent** — 333 → 1 879 entrées — et c'est voulu. Ils
+se lisent par un curseur qui avance ; personne ne les reparcourt. Un plan de
+2 000 entrées coûte quelques dizaines de kilo-octets et zéro temps de calcul.
+
+### 🖊️ Le HUD ne se réécrit que quand il change
+
+C'est la seule dépense inutile que la mesure ait révélée. Écrire dans le DOM
+invalide la mise en page de l'élément — **y compris quand on y remet ce qu'il
+portait déjà**. Or le chrono s'affiche au dixième de seconde : il ne peut
+changer que 10 fois par seconde, et on l'écrivait 60 fois.
+
+| | écritures utiles | évitées |
+|---|---|---|
+| chrono | 874 / 5 237 | **83 %** |
+| jauge de progression | 1 001 / 5 237 | **81 %** |
+
+(Mesuré sur une course de 1 920 m à 60 images/s, par `npm run endurance`.)
+
+Un cache d'une variable par élément, et non une `Map` : la consulter coûterait
+plus cher que l'écriture qu'on évite.
+
+⚠️ **La jauge est arrondie au dixième de pour-cent AVANT la comparaison.** Sans
+cet arrondi, elle change à chaque image et le cache ne sauterait jamais rien —
+on aurait ajouté un test pour rien. Un dixième de pour-cent sur 200 px de haut
+vaut un cinquième de pixel : invisible, et cinq fois moins d'écritures.
+
+⚠️ **Le cache s'oublie à chaque départ** (`oublierHud`). Sans ça il mentirait :
+une nouvelle course commence à « 0.0 s », et si la précédente s'était terminée
+sur cette valeur on sauterait l'écriture — l'écran garderait le chrono d'avant.
+
+### Ce qui a été mesuré et laissé tel quel
+
+- **Le nombre de pixels** est déjà plafonné (`applyQuality`), sans ombres.
+- **Les collisions** sortent tôt sur la distance avant tout calcul de boîte.
+- **La musique** est déjà à 64 kbps et chargée en `preload = 'none'` : ses 15 Mo
+  viennent de la durée (10 à 12 minutes par piste), pas de l'encodage.
+- **Les allocations de `hitbox()`** — 15 petits objets par image. Les mutualiser
+  aurait introduit un état partagé mutable pour un gain que le ramasse-miettes
+  générationnel rend nul. On ne paie pas un risque de corruption pour rien.
+
+## 👻 Le coureur fantôme
+
+Des joueurs voyaient un rival **courir tout seul**, sans personne derrière.
+
+Le serveur fait bien son travail : quand quelqu'un coupe pendant le décompte ou
+la course — écran verrouillé, appli en arrière-plan, wifi qui saute — `onDrop`
+lui **garde sa place 30 secondes** le temps de revenir. Il reste donc dans la
+liste envoyée aux autres, et il le faut : son rang et son chrono l'attendent.
+
+⚠️ **Mais ses positions ne viennent plus.** Et l'avatar ne s'arrête pas pour
+autant : l'extrapolation le fait glisser sur sa dernière vitesse connue, tout
+droit, pendant une demi-minute.
+
+Le client recevait `connected` **depuis toujours** et ne s'en servait nulle part.
+Il suffisait de le lire :
+
+| | avant | après |
+|---|---|---|
+| L'avatar | glisse tout droit 30 s | `active = false` — ni dessin, ni extrapolation |
+| La bulle d'écart | « Rival +3 m » sur un absent | vide |
+| Le portail 🔮 | pouvait échanger avec lui | le saute |
+| Le rival visé par un sort | pouvait être lui | le saute |
+
+⚠️ **Le rival reste dans la table**, lui. Il compte encore au classement et
+reprend sa place telle quelle si le réseau revient.
+
+⚠️ **Le piège de la bulle.** La première correction déplaçait le fantôme au lieu
+de l'enlever : en sautant les déconnectés, le calcul ne trouvait plus personne
+et... ne réécrivait rien. Le dernier écart connu restait donc affiché. Il faut
+vider explicitement — se taire n'efface pas.
+
+### Reproduit et vérifié sur un vrai serveur
+
+Deux clients, un serveur Colyseus local, une course lancée, puis un onglet fermé
+net en pleine course :
+
+```
+📡 8tBm4z-fp a coupé — place gardée 30 s
+```
+
+Côté survivant, la bulle passait de « Rival +0 m … +3 m » à **vide**, à
+l'instant de la coupure, et le restait.
+
+## 💬 Un chat par salon
+
+On pouvait entrer dans une partie rapide et y lire **la conversation d'un autre
+salon**.
+
+Le serveur n'y était pour rien : `broadcast` ne parle qu'aux clients de SA salle.
+C'était le journal côté client, qui n'était vidé qu'à l'ouverture de la LISTE des
+salons. Or tous les chemins n'y passaient pas : l'ancien bouton « Partie rapide »
+du menu Jouer appelait `onQuick()` directement — donc on tombait dans un salon
+avec, sous les yeux, les messages du précédent.
+
+⚠️ **On compare la SALLE, pas le code.** Toutes les parties rapides portent le
+code `PUBLIC` : deux salons rapides successifs ont le même code, et le journal
+aurait survécu de l'un à l'autre. `LobbyView.salle` porte le `roomId` Colyseus,
+unique par salle.
+
+⚠️ **Et c'est `showLobby` qui décide, seul.** Elle est rappelée à CHAQUE
+rafraîchissement du salon : vider sans condition effacerait le chat dès que
+quelqu'un se déclare prêt. Repartir vers la liste des salons ne vide plus rien —
+cela OUBLIE la salle, et la prochaine entrée compte comme neuve.
+
+## 🚧 Le 503 des comptes ne franchissait pas le navigateur
+
+Sans `DATABASE_URL`, le serveur répond franchement `503 comptes indisponibles
+(pas de base)`. Mais cette réponse-là écrivait ses en-têtes à la main, **sans
+CORS** — le navigateur la bloquait donc, et le joueur voyait une erreur de
+politique d'origine qui ne dit rien de la panne réelle.
+
+C'est exactement le cas qui arrive aujourd'hui, base en panne. Le serveur avait
+pris soin d'expliquer ce qui n'allait pas, et le message n'atteignait personne.
+
+```
+HTTP/1.1 503 Service Unavailable
+access-control-allow-origin: http://localhost:5173
+{"erreur":"comptes indisponibles (pas de base)"}
+```
+
+## 🐛 Ce qui survivait d'une course à l'autre
+
+Trois minuteurs se comparaient au chrono — qui repart à zéro — mais gardaient
+la valeur de la course PRÉCÉDENTE. Le « rejouer » de l'écran de fin ne repasse
+pas par le menu, donc rien ne les nettoyait.
+
+| | effet | gravité |
+|---|---|---|
+| `escaladeT` | la course suivante démarre à **16 % de vitesse** pendant 1,12 s | jouabilité |
+| `boomFin` | l'explosion du kunai reste à l'écran, **retournée et opaque** | visuel |
+| `chaineToastT` | le message « clouté au sol » reste muet | information |
+
+⚠️ **`escaladeT` était le pire, et il se jouait à la manette.** Il multiplie la
+vitesse par 0,16. Finir ou quitter dans la seconde qui suit une escalade — le
+cas normal en course sans fin, où l'on meurt souvent juste après — et l'on
+repartait au ralenti. Le décompte n'y changeait rien : le minuteur ne s'écoule
+que dans l'état `course`, jamais pendant le 3-2-1.
+
+⚠️ **`boomFin` faisait pire qu'une rémanence.** Le facteur
+`(boomFin - time) / BOOM_DUREE` doit descendre de 1 à 0 ; avec un reste il
+valait des dizaines, donc une **échelle négative** et une opacité saturée — une
+sphère retournée, opaque, plantée dans le décor.
+
+> La leçon : tout ce qui se compare à `time` doit être remis à zéro là où `time`
+> l'est. Les minuteurs de sorts l'étaient tous ; ces trois-là avaient été
+> ajoutés plus tard, ailleurs dans le fichier, loin du bloc qui nettoie.
+
+## 🖼️ Le bouton peint
+
+Un bouton porte un **dessin fait à la main** plutôt que du texte : la pause
+(休憩).
+
+⚠️ **Il y en a eu quatre.** Jouer (遊ぶ), Course Infinity (無限) et Compte (戦士)
+ont été abandonnés et sont revenus au texte. Leurs fichiers ont été retirés de
+`public/ui/`, et leurs entrées de la table `ART` — une entrée sans fichier ne
+« ne fait rien » : elle déclenche une requête, donc un 404 à chaque ouverture du
+jeu, dans la console de quiconque cherchera un vrai problème. Les originaux
+restent dans `image/`.
+
+Ce qui suit vaut pour tout dessin qu'on voudrait poser sur un bouton.
+
+### Le fond blanc, et pourquoi il fallait le retirer
+
+Les images sont arrivées avec un **fond blanc opaque**. Le canal alpha était
+bien là — toutes en RVBA — mais **aucun pixel ne s'en servait** :
+
+| | pixels transparents | blanc pur opaque |
+|---|---|---|
+| `pause.png` | 0 % | 23 % |
+| `jouer.png` | 0 % | 28 % |
+| `infini.png` | 0 % | 18 % |
+| `compte.png` | 0 % | 19 % |
+
+Posées telles quelles sur l'interface sombre, elles auraient dessiné quatre
+rectangles blancs. D'où [`tools/detourer.mjs`](tools/detourer.mjs), qui lit et
+réécrit le PNG (zlib + défiltrage à la main, sans dépendance).
+
+⚠️ **Il ne supprime pas « tout ce qui est blanc ».** C'était le piège, et il
+aurait troué les dessins : le parchemin de « Jouer » est gris très clair en son
+centre, la plaque de 戦士 aussi. Il part donc des **bords** et se propage de
+proche en proche — seul le blanc **relié au bord** disparaît. Vérifié après
+coup : le parchemin est identique **au pixel près**.
+
+⚠️ **Et il décompose les bords au lieu de les couper.** Un seuil unique laissait
+un liseré pâle tout autour de chaque dessin — les bords sont anticrénelés, donc
+faits de pixels mi-fond mi-dessin. Deux seuils : en deçà c'est du fond (alpha
+zéro), au-delà c'est du dessin (intact), et entre les deux on remonte à la vraie
+couleur par `F = (C − (1−a)·B) / a`.
+
+> Sans cette division, un bord à moitié transparent garderait sa couleur
+> **délavée par le blanc** : sur fond sombre il resterait clair, et l'on aurait
+> un halo plus discret au lieu de pas de halo. Rendre le pixel translucide ne
+> suffit pas — il faut lui rendre sa couleur.
+
+Mesuré après : **0 pixel blanc** sur les bords des quatre.
+
+### Un fichier absent ne casse rien
+
+`menu.ts` **charge l'image avant de la poser**. C'est tout l'intérêt de passer
+par du JavaScript plutôt qu'un `background-image` en CSS : un fichier manquant,
+mal nommé ou pas encore déployé laisserait sinon un bouton **sans fond et sans
+texte** — donc invisible. On ne pourrait plus ni lancer une partie, ni sortir
+d'une pause. Tant que le fichier ne répond pas, le bouton garde exactement
+l'apparence qu'il avait.
+
+### Chargée ne veut pas dire affichée
+
+⚠️ **Le bouton pause était invisible en production — et il répondait quand même.**
+`menu.ts` pose l'adresse de l'image dans une variable CSS (`--art`) ; or un
+`url()` relatif dans une propriété personnalisée n'est pas résolu là où on
+l'écrit, mais **là où la variable est UTILISÉE** : dans la feuille de style. En
+développement, Vite l'injecte dans la page et tout va bien ; en production elle
+vit dans `/assets/`, et `ui/pause.png` y devenait `/assets/ui/pause.png`.
+
+Mesuré sur le site en ligne : `ui/pause.png` répondait **200**, la classe `peint`
+était donc posée, `font-size: 0` effaçait le ⏸… et le fond pointait sur un **404**.
+La garantie de la section précédente ne valait rien tant que le script et la
+feuille ne demandaient pas la même adresse.
+
+L'adresse est donc rendue absolue (`new URL(src, document.baseURI)`) avant
+d'entrer dans la variable. Elle reste relative à la PAGE : le jeu peut toujours
+vivre dans un sous-dossier. *Vérifié sur la vraie feuille de production : avec
+l'ancienne adresse, rien en haut à droite ; avec la nouvelle, le 休憩 apparaît.*
+
+### Deux pièges de cascade, tous deux mesurés
+
+⚠️ **`.ghost` gagnait sur `.peint`.** Même spécificité (`#overlay button.ghost`
+contre `#overlay button.peint`), donc l'ordre du fichier tranche — et `.ghost`
+est plus bas. Le bouton Compte gardait son fond gris et son texte, image chargée
+ou non. Le déplacer marcherait aujourd'hui et casserait à la première variante
+ajoutée en dessous : la règle n'est pas « peint arrive après » mais « peint
+REMPLACE toute autre peau ». D'où le `!important`, qui dit exactement ça.
+
+⚠️ **`font-size: 0` ne descend pas jusqu'aux enfants.** Les tuiles de modes
+donnent une taille ABSOLUE à leur `<b>` et leur `<small>` : « Course Infinity /
+Jusqu'aux flammes » restait écrit **par-dessus** le dessin, qui porte déjà 無限.
+Il faut masquer les enfants, pas seulement réduire le texte du parent.
+
+⚠️ **Le nom d'un bouton peint vit dans `aria-label`.** Masquer le texte le
+retirerait sinon aux lecteurs d'écran : le dessin dit « 遊ぶ », le code doit le
+dire aussi.
+
+⚠️ **Et il repart avec le dessin.** Les trois boutons revenus au texte ont perdu
+le leur, exprès : un `aria-label` ne complète pas le contenu visible, il le
+REMPLACE. Sur la tuile « Course Infinity », un label laissé là aurait masqué le
+« Jusqu'aux flammes » écrit dessous — le lecteur d'écran en aurait dit moins
+que ce que tout le monde voit.
+
+## 🎓 Le tutoriel
+
+Le bouton TUTO de l'écran Jouer. Deux temps, et le décor change entre les deux —
+« on recommence » doit se **voir** sans avoir à le lire.
+
+| | Décor | Ce qui se passe |
+|---|---|---|
+| ❄️ **Apprendre** | Flancs du Fuji (雪) | La piste est **nue**. Chaque chose arrive seule, la course se **fige** devant, le geste s'affiche. |
+| 🌉 **Courir** | Pont au clair de lune | Une vraie course, deux rivaux, plus une seule explication. |
+
+### Ce que la neige enseigne, dans cet ordre
+
+| | |
+|---|---|
+| 🚀 **Le départ canon** | **Avant le décompte**, et le décompte ATTEND |
+| ⛩️ La course, le torii | |
+| 🔥 **Le sprint final** | Les 120 derniers mètres |
+| ⬆️ Sauter | barrière basse |
+| ⬇️ Glisser | barre haute |
+| ↔️ Changer de ligne | bloc plein — **et les lignes s'ouvrent ici** |
+| 🚃 Les plateformes | une, avec sa rampe |
+| 🧱 Les pans de mur | une paroi à droite |
+| 📜 Les parchemins | une jarre dorée — **brisée, percutée ou évitée, on repart avec** |
+| 🌀 Un sort sur soi | le Vent du Nord, lancé pour de bon |
+| 🎯 Un sort sur un rival | un rival entre en scène 30 m devant ; le kunai le fait trébucher |
+| ⚔️ Les mêmes armes | il te rend ton kunai |
+| 🍵 Se soigner | le thé lave la terre qu'il t'a collée aux yeux |
+
+⚠️ **Le départ canon ne peut se dire QUE là.** Il se joue pendant le 3-2-1 :
+dit après, il est déjà passé ; dit en pleine course, il parle d'un instant
+qu'on ne reverra qu'à la partie suivante. La fiche s'affiche donc dans l'état
+« départ », et le décompte **ne s'écoule pas** tant qu'elle est là — sinon on
+lirait « martèle pendant le décompte » et l'on relèverait la tête sur un GO
+déjà parti.
+
+### 🔒 Les lignes sont verrouillées au début
+
+Gauche et droite sont **refusées** jusqu'à l'étape qui les enseigne. Un débutant
+qui dérive sur le côté rate l'obstacle qu'on vient de lui expliquer et ne
+comprend pas pourquoi : la leçon portait sur le saut, elle s'est jouée sur la
+ligne. Elles s'ouvrent à « ↔️ Changer de ligne » et ne se referment plus — la
+plateforme et la paroi en ont besoin.
+
+⚠️ **Et le coureur part TOUJOURS au milieu.** La grille répartit les coureurs de
+gauche à droite, et le tutoriel annonce deux rivaux dès son premier temps :
+`voieDe(0)` plaçait donc le joueur **sur la ligne de gauche**, alors que ses
+obstacles sont au centre et qu'il ne peut pas encore changer de ligne. Il
+regardait passer la leçon à côté de lui.
+
+### 🏃 Le geste esquive VRAIMENT
+
+Le mouvement qui referme la fiche est joué pour de bon : swiper vers le haut
+fait sauter le coureur, et **ce saut-là passe la barrière**. Sans cela on aurait
+appris un mouvement sans effet, à refaire trente mètres plus loin — exactement
+ce que le tutoriel doit éviter.
+
+Deux choses ont dû être réglées pour que ce soit vrai.
+
+⚠️ **L'élan est RENDU au relâchement.** Le gel met la vitesse à zéro, et la
+reprise la ramène doucement (un lerp à 1,2 par seconde) : un saut lâché juste
+après ne couvrait que **~4 m au lieu de 13,8**, et retombait bien avant la
+barrière. Le monde s'arrête le temps de lire, puis repart exactement où il en
+était — avec le geste déjà en cours.
+
+⚠️ **Deux élans, pas un.** Les chiffres du jeu : un saut vole 0,63 s, une
+glissade dure 0,55 s ; à 22 m/s cela couvre 13,8 m et 12,1 m.
+
+| | Élan | Pourquoi |
+|---|---|---|
+| Saut, glissade | **8 m** | L'obstacle tombe en plein vol, à peu près à l'apex |
+| Changer de ligne | **10 m** | La voie se change en 0,25 s (5,5 m) ; à 8 m on arriverait le corps encore entre deux lignes |
+| Plateforme, paroi, jarre | **35 m** | Rien de précis à faire : il faut le temps de voir et de décider |
+
+Mesuré à la manette, en **tactile** : swipe vers le haut sur « Sauter » → la
+barrière posée à 98 m passe avec `stumble = 0`, et la distance avance de 9 m par
+relevé dès la première image — la vitesse est bien rendue. Idem pour la barre
+haute à 193 m.
+
+### Les distances
+
+| | |
+|---|---|
+| Fiche → fiche suivante | **40 à 130 m** |
+| Longueur de la neige | **995 m** |
+
+Le mètre qui suit une plateforme ou une paroi est plus large que les autres — on
+en sort ralenti, ou en l'air.
+
+### 📱 Et au doigt, pas seulement au clavier
+
+⚠️ **La fiche du départ mentait sur sa propre touche.** Elle annonçait « Espace
+ou clic », et Espace ne faisait rien : pendant le décompte, `isSprint()` est
+vrai, donc `input.ts` détourne Espace, Entrée, le clic **et le tap** vers le
+martèlement du départ canon et s'arrête là — le saut n'est jamais atteint, donc
+`tutoGeste` non plus.
+
+Le guichet du martèlement ferme donc la fiche lui aussi. Une fiche qui ment sur
+sa touche est pire qu'une fiche muette : on croit le jeu cassé, pas soi.
+
+⚠️ **La fiche ne capte le doigt que si elle attend un tap.** Sinon elle avalerait
+le swipe qu'elle vient de demander, et le joueur glisserait dans le vide en se
+croyant maladroit. Vérifié avec de VRAIS événements tactiles : le mauvais swipe
+ne relâche rien, le bon relâche et agit.
+
+### 📜 La jarre ne peut pas rater
+
+On repart avec le parchemin **dans tous les cas** :
+
+| | |
+|---|---|
+| Brisée d'un coup de lame | le rouleau tombe, et l'on rebondit dessus |
+| **Percutée** | le rouleau tombe quand même — on trébuche, c'est tout |
+| Évitée | la fiche suivante le met en main |
+
+⚠️ **Percuter une dorée ne rapporte toujours rien en course**, et cela ne change
+pas : c'est la lame qui paie. Mais la leçon qui suit a besoin d'un rouleau en
+main, et un débutant qui a raté son coup ne doit pas repartir les mains vides
+d'une leçon qui s'appelle « les parchemins ». `heurteJarre` dit désormais ce que
+la jarre cachait ; c'est l'appelant qui décide, et seul le tutoriel donne.
+
+⚠️ **La fiche ne donne que si la main est vide.** Sinon la jarre brisée en
+donnerait un, et la fiche un second.
+
+### ⚔️ Les sorts, avant le pont
+
+Quatre fiches, dans l'ordre où les sorts se comprennent : sur SOI d'abord (rien à
+viser, l'effet se sent tout de suite), puis sur un RIVAL, puis celui qu'on REÇOIT
+— et le soin qui le lave. Recevoir un kunai avant d'en avoir lancé un se lirait
+comme une punition ; après, c'est la même arme qui revient.
+
+⚠️ **Le rival est un vrai bot**, pas un mannequin : il court, il trébuche sous le
+kunai, il répond avec les mêmes armes — exactement ce que feront les deux du pont.
+Un pantin immobile apprendrait des effets qu'on ne reverrait jamais en course.
+
+⚠️ **Il court sur la ligne du MILIEU**, quelle que soit la nôtre. Vu dans une
+fenêtre étroite : posé sur la ligne voisine, il courait au ras du bord droit de
+l'écran, à moitié coupé — on lisait « Hana +14 m » en haut sans voir Hana.
+
+⚠️ **Les rivaux se figent avec le monde.** Une fiche arrête le coureur, mais les
+bots, eux, continuaient : le rival aurait filé pendant qu'on lit, et le kunai de la
+leçon serait parti vers l'horizon.
+
+⚠️ **La riposte part à la REPRISE**, pas à l'ouverture de la fiche : un effet
+encaissé à l'arrêt, sous une fiche, ne se sent pas. On le prend en courant.
+
+⚠️ **Une fiche « sort » n'est relâchée que si un rouleau est VRAIMENT parti.** On
+compte la main avant et après plutôt que de faire rendre un booléen à
+`lancerParchemin` : chacune de ses sorties — trêve, sprint final, rouleau rendu
+faute de cible — aurait dû dire vrai ou faux, et la première oubliée aurait menti.
+La main, elle, ne ment pas : un rouleau rendu y revient.
+
+*Mesuré d'un bout à l'autre, au pilote automatique : le kunai fait tomber Hana de
+27,2 à 14,5 m/s ; l'écart passe de +30 m à +11 m au plus près, jamais négatif avant
+sa riposte ; sa riposte fait trébucher 0,82 s et colle la terre à l'écran ; le thé
+l'efface. Et les trois chemins de la jarre — brisée, percutée, évitée — donnent
+tous le rouleau, sans jamais en donner deux.*
+
+### La partition est de la donnée
+
+Tout le tutoriel tient dans [`src/tuto.ts`](src/tuto.ts), et **pas une ligne n'y
+décide quoi que ce soit** : `main.ts` lit la partition et l'exécute. Un tutoriel
+se retouche cent fois — « cette phrase est trop longue », « l'obstacle arrive
+trop tôt » — et chaque retouche doit être une valeur changée, jamais une
+condition de plus dans la boucle de jeu.
+
+⚠️ **Le parcours est DÉDUIT des étapes**, jamais recopié. Déplacer une
+explication déplace son obstacle avec elle ; deux listes à tenir en phase se
+seraient désynchronisées au premier réglage, et l'on aurait expliqué le saut
+devant une barre haute.
+
+⚠️ **L'ordre des obstacles n'est pas décoratif** : saut, glissade, mur. On
+commence par le geste qu'on devine, puis son contraire, et l'on finit par celui
+qu'aucun des deux ne résout. Ouvrir sur le mur laisserait croire qu'il se saute,
+et le premier essai se solderait par un échec qu'on n'aurait pas mérité.
+
+### On attend le VRAI geste
+
+Pas de « appuyez pour continuer ». La fiche qui annonce le saut attend un saut :
+faire le mouvement à l'arrêt, le voir marcher, puis le refaire trois secondes
+plus tard devant l'obstacle. Lire « swipe vers le haut » et cliquer OK ne fait
+apprendre que le bouton OK.
+
+⚠️ **Les autres gestes ne sont pas bloqués.** Swiper vers le bas quand la fiche
+demande un saut fait bien glisser le coureur, sur place : on essaie, on voit ce
+que ça fait, rien n'est cassé. Seul le bon geste relâche la course.
+
+⚠️ **La fiche ne capte le doigt que si elle attend un tap** (`pointer-events`).
+Sinon elle avalerait le swipe qu'elle vient de demander, et le joueur glisserait
+dans le vide en se croyant maladroit.
+
+### Deux pièges trouvés à l'écran
+
+⚠️ **L'ambiance ne suivait pas le décor imposé — deux fois.** Le décor lit
+`biomeDe`, mais les couleurs — brume, sol, lumière — passent par `ambianceA`,
+qui a son propre calcul : le tutoriel se jouait **sur la neige sous la lumière
+orange du village**. Corrigé en course… puis retrouvé **sur la grille de
+départ**, où l'ambiance retombe sur le premier biome. Un décor qui change au
+moment où l'on part se lit comme un défaut d'affichage.
+
+Le fichier des biomes met en garde contre exactement ça. On y est tombé en
+ajoutant un troisième chemin, puis un quatrième.
+
+⚠️ **`ELAN` vaut 35 m, pas 20.** Au relâchement la vitesse repart de ZÉRO :
+20 m se faisaient à moitié à l'arrêt, l'obstacle arrivait avant qu'on ait repris
+son élan, et le premier essai était perdu d'avance.
+
+### La fin : une animation, pas un podium
+
+Le tutoriel n'oppose personne — ses deux rivaux donnent le rythme, ils ne sont
+pas là pour être battus. Trois marches diraient le contraire, et **finir 3ᵉ de
+son propre tutoriel** serait un drôle de premier souvenir de jeu.
+
+Le kanji 修 (*shū*, « ce qu'on a travaillé ») se pose, le mot s'écrit, le sceau
+tombe en dernier — le même vocabulaire que l'enseigne du titre, pour que la fin
+du tutoriel appartienne visiblement au même jeu. Puis **rejouer** ou **quitter**.
+
+⚠️ **Rien n'est enregistré** : ni record, ni ligne au tableau, ni monnaie. On
+rejoue son tutoriel autant qu'on veut, et un classement qu'on remplit en
+répétant ses gammes ne classe plus rien.
+
+⚠️ **Le sceau est en HAUT**, contre le caractère. Posé au ras du mot il tombait
+par-dessus « TUTORIEL TERMINÉ » et en mangeait deux lettres — et c'est aussi sa
+vraie place : sur une estampe, le sceau se presse contre le trait, pas sur la
+légende.
+
+```bash
+# Voir la fin sans courir les 1 920 m (développement seulement)
+# dans la console : __sorts.finTuto()
+```
+
+## 🎮 L'aide, en trois onglets de mode
+
+Un seul mode avait sa section — la course sans fin — et les paragraphes
+généraux qui la suivaient semblaient lui appartenir. Trois onglets remettent
+chaque règle sous le mode qui la porte :
+
+| Onglet | Ce qui y vit | Parchemins |
+|---|---|---|
+| ⚔️ **Course VS.E** | Jusqu'à 10 joueurs, les trois portes du salon, les pots verts et le mondial, la pause qui ne fige rien | **10** |
+| ♾️ **Course Infinity** | Les cinq obstacles, les jarres, le thé, le kunai, la carte qui recommence | **5** |
+| 🏋️ **Entraînement** | 1 à 4 rivaux, le record local, et ce qui n'y rapporte rien | **10** |
+| 🚧 **En cours de Dev…** | Rien à expliquer, et il le dit | — |
+
+⚠️ **Le bandeau passe à DEUX colonnes** quand il y a quatre onglets. Quatre
+boutons sur une grille de trois retombent en 3 + 1 — une tuile seule sur sa
+ligne, qu'on lit comme un défaut ; et quatre colonnes sur un téléphone étroit
+laisseraient 80 px chacune, où « Course Infinity » casse en trois lignes.
+
+⚠️ **Pas de nombre dans le titre.** « Les trois façons de courir » est devenu
+faux le jour du quatrième onglet, et un titre qui se dément décrédibilise ce
+qu'il annonce. C'est « 🎮 Les modes de jeu ».
+
+### ♾️ Cinq parchemins sur dix ne tombent pas en Infinity
+
+`TIRAGE_INFINI` est une table restreinte : **Parade Miroir, Kusarigama, Bombe
+Fumigène, Senbon Empoisonné et Onmyōji** ne peuvent pas y apparaître. Ils visent
+un adversaire ou s'en défendent, et la course sans fin n'en a aucun.
+
+L'aide annonçait « les dix parchemins » sans le dire : un joueur pouvait attendre
+toute une course un rouleau qui ne pouvait pas venir. Chaque fiche concernée
+porte maintenant une pastille **« pas en Infinity »**.
+
+⚠️ **La pastille se déduit de la TABLE, jamais d'une liste recopiée.** Retirer un
+sort du tirage le marquera ici tout seul ; une copie mentirait au premier
+changement — et ce sont les fiches de règles fausses qu'on retient le mieux.
+
+⚠️ **Deux détails de mise en page, vus à l'écran.** Les pastilles sont en
+`white-space: nowrap`, et deux éléments collés sans espace **ne peuvent pas**
+passer à la ligne entre eux : « Kusarigama » suivi de ses deux étiquettes
+débordait de la carte, la seconde coupée en plein mot. Il a fallu un vrai espace
+entre chacune, ET un `min-width: 0` sur le corps de la carte — un élément flex
+refuse par défaut de descendre sous sa largeur mini de contenu.
+
+⚠️ **Les mêmes noms qu'au menu Jouer et qu'au classement.** On choisit son mode
+ici, on le lance là-bas, on lit son score ailleurs : trois vocabulaires pour la
+même chose obligeraient le joueur à traduire lui-même.
+
+⚠️ **Un titre sépare les onglets du reste** (« 🥷 Ce qui vaut pour les trois »).
+Sans lui, les paragraphes communs — combat, chaîne, murs, parchemins — enchaînent
+sur le panneau affiché et l'on croit qu'ils lui appartiennent. C'est exactement
+le défaut corrigé, un cran plus bas.
+
+⚠️ **Les trois panneaux restent dans `index.html`**, montrés ou cachés. Le texte
+s'y relit et s'y corrige ; le sortir en JavaScript ferait de chaque virgule une
+chaîne de caractères.
+
+### ❓ et TUTO dans l'en-tête de Jouer
+
+Deux boutons à droite du titre, au format des autres boutons d'en-tête
+(`.aidebtn`, comme le vestiaire et les sorts du salon).
+
+**❓ ouvre la MÊME aide, mais au bloc des modes.** On ne duplique pas l'écran :
+deux aides à tenir à jour finissent toujours par se contredire, et c'est celle
+qu'on a oubliée que le joueur lira. On est venu choisir entre trois tuiles — la
+question du moment est « laquelle », pas « comment on saute ».
+
+**TUTO est un MOT, pas un émoji.** Le bouton portait 🎓, qui ne se lit
+« tutoriel » que pour qui connaît déjà le jeu — et ce bouton parle justement à
+celui qui ne le connaît pas. Doré, et plus large que ses voisins : il est le seul
+des deux qu'un nouveau venu doit trouver sans qu'on le lui montre.
+
+⚠️ **Il s'anime AU REPOS**, pas au survol. Sous le pouce le survol n'existe pas :
+ne l'animer qu'au passage de la souris, ce serait ne jamais l'animer pour le
+joueur mobile, celui qui a le plus de chances d'arriver sans rien savoir. Une
+lueur qui respire autour du cadre (2,8 s) et un reflet qui traverse le mot
+(4,2 s) — lents et décalés, sans clignotement : il attire l'œil sans voler la
+vedette aux trois tuiles en dessous, qui sont ce qu'on est venu choisir.
+
+⚠️ **Le reflet vit dans `::after`, d'où sa ligne à lui dans le bloc « mouvement
+réduit ».** La règle qui y ratisse `#overlay button *` n'attrape pas les
+pseudo-éléments : sans elle, le reflet passerait encore chez qui a demandé le
+calme.
+
+⚠️ **`margin-left: auto` ne va que sur le PREMIER des deux.** Sur deux voisins,
+les marges automatiques se PARTAGENT l'espace libre et il s'ouvre un trou entre
+eux — mesuré : 26 px au lieu des 10 px de la rangée. Le second n'a rien à
+pousser, le premier l'a déjà fait.
+
+⚠️ **L'opacité d'un bouton d'en-tête désactivé est montée deux fois** (0,35 →
+0,55 → 0,75), du temps où le tutoriel était annoncé sans être écrit. Un émoji a
+ses propres couleurs, et 🎓 était sombre : sur un fond sombre, l'affaiblir le
+faisait disparaître au lieu de le calmer. C'est le liséré tireté qui porte le
+message ; l'opacité ne fait plus qu'adoucir. La règle reste pour le prochain
+bouton annoncé.
+
+## 👋 « Première fois ? » — le premier écran
+
+Au lancement, le jeu ne s'ouvre plus sur le menu : il demande. **Oui** part droit
+au tutoriel ; **non** ouvre le menu-titre, enseigne peinte comprise.
+
+⚠️ **La question n'est posée qu'une fois par appareil.** La réponse est retenue
+(`kurogane-accueilli`), quelle qu'elle soit — la reposer à chaque lancement
+obligerait un habitué à répondre « non » avant chaque partie. Et elle est retenue
+à la RÉPONSE, pas à la fin du tutoriel : celui qui le quitte en route a répondu,
+et il sait où est le TUTO.
+
+⚠️ **`localStorage` peut LEVER une exception**, pas seulement rendre `null`
+(navigation privée stricte, cookies bloqués). Sans le `try`, le lancement
+s'arrêterait net sur cette ligne — musique, contrôles et tout ce qui suit dans
+`main.ts` compris. On répond « jamais » : la question revient à chaque lancement,
+ce qui est le bon défaut pour une fenêtre qui oublie tout de toute façon.
+
+⚠️ **L'écran-titre est `hidden` d'entrée dans le HTML.** Visible par défaut, il
+s'affichait le temps que le script charge, puis cédait la place à la question : le
+nouveau venu voyait passer le menu qu'on voulait justement lui éviter. C'est
+`menu.ts` qui choisit le premier écran.
+
+⚠️ **L'enseigne se peint au PREMIER affichage du titre**, et non plus à la
+création du menu. Lancée à la création, elle se jouait derrière l'accueil, dans un
+écran caché : ou bien son minuteur la terminait sans témoin, ou bien le tap sur
+« non » — un `pointerdown`, précisément ce qui la saute — la coupait au passage.
+Dans les deux cas l'habitué arrivait sur un titre déjà peint. *Vérifié avec un
+vrai tap : après « non », la classe `joue` est bien là.*
+
+Et la question ne peut pas revenir par un « retour » : le titre est une RACINE, y
+arriver efface le chemin parcouru.
+
+## 🏪 La boutique ne disparaît plus
+
+Elle était masquée tant que le serveur n'avait pas rendu de profil. La base des
+comptes tombée, elle a donc disparu **pour tout le monde** — au point qu'on la
+croyait retirée du jeu.
+
+Un bouton qui s'efface sans un mot se lit comme une fonction supprimée ; un bouton
+qui dit « indisponible » se lit comme une fonction qui reviendra. Il reste donc
+toujours là, et affiche **« Indisponible »** à la place du solde.
+
+⚠️ **Et surtout pas 0.** Un joueur qui a 300 mon et lit « 0 » croit qu'on l'a volé.
+Les deux soldes de l'en-tête retombent sur « — » pour la même raison : un chiffre
+d'avant la panne, resté affiché, mentirait autant qu'un zéro.
+
+### 🐛 « La boutique est fermée » n'était pas la vérité
+
+Le bouton disait « fermée », et c'était déjà un mot trop fort : une boutique
+fermée est une boutique **décidée**, alors qu'il s'agissait d'une panne. Mais
+c'est l'écran de la boutique qui mentait le plus.
+
+Il n'y avait qu'un seul message, et deux causes opposées le produisaient :
+
+| ce qui se passe | `chargerBoutique()` renvoyait | ce qu'on lisait |
+|---|---|---|
+| pas de compte, serveur éteint, base morte | `[]` | « La boutique est fermée pour l'instant » |
+| le catalogue est vraiment vide | `[]` | « La boutique est fermée pour l'instant » |
+
+Le joueur en concluait qu'il n'y avait rien à acheter — et il avait tort, puisque
+tout le catalogue était là, sur le serveur, à quelques mètres. **Il ne pouvait
+pas le deviner**, et rien dans l'écran ne le lui disait.
+
+⚠️ **LE SERVEUR, LUI, DÉJÀ DISTINGUAIT.** `/api/boutique` répond `503` sans base,
+`401` sans session, `200` avec le catalogue — et un catalogue vide est un `200`
+honnête. L'information existait, elle repartait de trois lignes plus bas dans le
+client : c'est là qu'on la perdait.
+
+> **La leçon, et elle vaut pour tout l'écran :** le classement faisait la
+> distinction depuis le début (`lireClassement` rend `null` pour « indisponible »),
+> la boutique non. Deux écrans, deux vocabulaires pour la même panne — donc un
+> joueur qui lit « fermée » au titre, « indisponible » dans le classement et
+> « fermée » en boutique ne sait plus lequel croire. Il n'y a qu'une version.
+
+Trois corrections, dont une invisible à l'œil :
+
+- **`chargerBoutique()` rend `null` pour « indisponible »** et `[]` seulement si le
+  catalogue est réellement vide. ⚠️ Et sur une coupure réseau en pleine visite, il
+  **garde le catalogue précédent** : le rayon ne se vide pas sous les yeux du
+  joueur. Mais s'il n'a jamais rien chargé, le cache est vide — et rendre `[]`
+  dirait « rayon vide », ce qui est exactement le mensonge qu'on supprime.
+- **Deux messages dans `index.html`**, pas un message choisi en JavaScript :
+  « 📡 Boutique indisponible » et « Aucun article à vendre ». Les deux Causes
+  sont des pannes différentes, donc elles ne peuvent pas partager une phrase.
+- ⚠️ **On n'ouvre plus avec un cache vide.** Le cache est vide tant que le
+  catalogue n'a jamais été chargé ; le passer quand même affichait « aucun article »
+  pendant la fraction de seconde de l'appel réseau, puis « indisponible » —
+  deux messages dans l'ordre, pour une seule panne.
+
+### 💎 Ce que tu possèdes, écrit en toutes lettres
+
+La boutique montrait les deux soldes — mais **sans leur nom**. Un pavé doré et un
+pavé vert, deux nombres, et il faut déjà savoir que le vert est du jade. La
+couleur n'est pas une légende : elle ne s'apprend pas, et un joueur qui ne le
+sait pas n'a rien à quoi raccrocher.
+
+| | avant | après |
+|---|---|---|
+| en-tête | `[🪙] 1 200` · `[💎] 4` | **`[🪙] 1 200` / MON** · **`[💎] 4` / JADE** |
+| ce que tu possèdes | rien | **`Tu possèdes 3 articles sur 10.`** |
+
+⚠️ **LE MONTANT ET SON NOM SONT DEUX BLOCS, ET LE NOM NE SE COLORTE PAS.** Le
+pavé dit la matière, le mot dit le nom. Une étiquette à la couleur du montant se
+fond dedans au lieu de le nommer.
+
+> ⚠️ **Et le piège qu'on a failli y écrire soi-même :** `bourseMon` est le PAVÉ.
+> Faire `bourseMon.replaceChildren(montant(…))` — ce qu'on faisait — n'efface pas
+> que le chiffre, **ça efface le `<small>` qui porte le nom**. Le symptôme est
+> invisible en compilation et en build : le nombre s'affiche, juste sans sa
+> légende. On pointe donc le `<b>` directement, résolu une fois à la construction.
+
+⚠️ **LE COMPTE VIENT DU CATALOGUE, PAS D'UN SECOND APPEL.** C'est le même tableau
+que la liste, donc il ne peut pas la contredire ; une deuxième requête ouvrirait
+la fenêtre où l'un dit 3 et l'autre 4.
+
+> **Il n'y a que DEUX monnaies**, et c'est la base qui le dit : `profils.mon` et
+> `profils.hisui`, avec `check (>= 0)` en sécurité. Il n'y a pas d'« argent » à
+> côté. Ajouter une troisième monnaie, ce n'est pas une case dans `index.html` :
+> c'est une colonne, une contrainte, une migration, et le placeur qui la verse.
+
+## 🧹 Le ménage : six exports morts, et deux qui étaient des pièges
+
+`tsc --noUnusedLocals --noUnusedParameters` ne signalait **rien**. Le code mort
+n'était pas du code mort *visible* — c'était des exports que plus rien
+n'importait, et un scan des références dans `src/`, `tools/`, `server/src/` et les
+pages de banc en a sorti six :
+
+| supprimé | où | pourquoi |
+|---|---|---|
+| `AFFLICTIONS` | parchemin.ts | une liste **recopiée** — voir plus bas |
+| `possessions()` | boutique.ts | le drapeau `possede` vient du même `left join` |
+| `debiter()` | profil.ts | le débit est écrit dans la transaction de l'achat |
+| `nomPays()` | pays.ts | un accessor jamais appelé |
+| `authDispo()` | auth.ts | `avecSession` teste déjà `if (!auth)` |
+| `BIOMES_EN_PAUSE` | biomes.ts | l'étagère devenue vide : une liste, rien d'autre |
+
+⚠️ **DEUX DES SIX ÉTAIENT DES Pièges, PAS DU CODE INUTILE.**
+
+`AFFLICTIONS = ['kusarigama', 'fumigene', 'senbon']` disait ce que le
+🍵 **Thé Purificateur** nettoie. Personne ne la lisait : le thé mettait à zéro
+trois **minuteurs**, écrits à la main dans `main.ts`. Deux listes du même ensemble,
+dont une seule faisait le travail — et le jour où une affliction de plus est
+arrivée, on l'a ajoutée au minuteur et oubliée dans la table. Aucun test n'aurait
+vu la différence : la table ne servait à rien, elle ne pouvait rien faire.
+
+> Une recopie ne ment jamais quand on la relit ; elle ment quand on écrit **à
+> côté** d'elle — c'est-à-dire au moment précis où personne ne la relit.
+
+`debiter()` était le symétrique de `crediter()`, avec le même
+`update … where ${col} >= $1`. **La factorisation aurait cassé l'achat** : le
+débit ouvrirait sa propre connexion pendant que la boutique tient l'article en
+`for update`, et un refus en aval ne remonterait pas le débit. Le genre de
+refactorisation qui passe la revue parce qu'elle supprime du code, et qui ne se
+voit qu'en production, sur un double-achat refusé.
+
+Les deux avertissements sont désormais écrits **là où l'onIRA lire le code** —
+dans `acheter` et dans le bloc `the` de `main.ts` — et non dans les fichiers
+d'où le code a disparu. Un avertissement dans un fichier vide ne prévient
+personne.
+
+`montant(a.prix_hisui ?? 0, 'hisui', 14)` affichait **« 0 Jade »** pour une ligne
+dont les deux prix sont nuls — c'est-à-dire exactement le cas que le serveur
+refuse d'acheter (`raison: 'indisponible'`). Le bouton restait actif : on
+proposait donc un achat impossible, à un prix qui n'existait pas.
+
+Le cas est rare, mais il ment sur le seul chiffre que le joueur connaît — le
+prix, qui est la raison d'être de l'écran. Un article sans prix affiche désormais
+« Indisponible », bouton inactif.
+
+⚠️ **Le message de la boutique vide ne dit pas « hors ligne ».** On peut très bien
+courir en ligne pendant que les comptes, eux, sont en panne : le joueur lirait
+« hors ligne » en sortant d'une partie en ligne, et ne croirait plus rien d'autre.
+
+## 🎴 Le menu Jouer : trois modes en tuiles
+
+```
+┌────────────┬────────────┬────────────┐
+│ ⚔️ Course  │ ♾️ Course  │ 🚧 En cours│
+│    VS.E    │  Infinity  │  de Dev…   │
+├────────────┴─────┬──────┴────────────┤
+│  🥷 Ton guerrier │  🏋️ Entraînement  │
+└──────────────────┴───────────────────┘
+```
+
+Une colonne de cinq boutons empilés donnait cinq lignes à lire de haut en bas.
+En tuiles, les trois **modes** se voient ensemble et se comparent — on choisit,
+on ne parcourt pas une liste de commandes.
+
+⚠️ **Les trois portent les mêmes noms que les catégories du classement.** Ce
+n'est pas une coïncidence : on choisit son mode ici et l'on va lire son score
+là-bas. Deux vocabulaires pour la même chose auraient laissé la traduction à la
+charge du joueur.
+
+⚠️ **« Course VS.E » ne lance rien : elle OUVRE l'écran « Jouer en ligne ».**
+Il y avait ici trois boutons — partie rapide, créer un salon, rejoindre — qui
+doublaient tous les trois ce que cet écran propose déjà, champ de code et liste
+des salons ouverts en plus. Les garder en double obligeait à choisir sa porte
+avant de savoir ce qu'il y avait derrière : on lançait une partie rapide sans
+voir qu'un ami tenait un salon ouvert. Ils n'ont pas disparu — ils ont rejoint
+le seul écran qui les rassemble tous.
+
+### La grille à six colonnes
+
+Trois tuiles en haut, deux en bas, **sans une seule règle conditionnelle** :
+la grille a **six** colonnes, une tuile ordinaire en occupe deux, une tuile
+`large` en occupe trois. Six est le plus petit nombre divisible par 2 et par 3,
+et c'est tout le mécanisme.
+
+⚠️ **Ce n'est plus un plancher de 96 px qui tient la rangée, mais le RAPPORT du
+dessin.** Les tuiles portaient un texte, donc une hauteur minimale : sans elle,
+la tuile suivait son texte et les trois n'avaient plus la même hauteur — une
+rangée en dents de scie se lit comme un défaut. Maintenant chaque tuile est une
+image : `aspect-ratio` la tient, et trois images de même rapport font toujours
+trois tuiles de même hauteur, quelle que soit la largeur de l'écran.
+
+⚠️ **La promesse en petit a disparu avec le texte.** « Contre de vrais joueurs »,
+« Jusqu'aux flammes » : ces lignes existaient parce qu'un sigle qu'il faut
+deviner fait hésiter devant le bouton. Les dessins disent la même chose sans un
+mot — un torrent, des bambous, un panneau de chantier. Le sens n'est pas perdu
+pour autant : il vit dans l'`aria-label` de chaque tuile, qui est ce que lit un
+lecteur d'écran, et il est resté écrit en toutes lettres dans l'aide.
+
+## 🖼️ Les dessins du menu
+
+Les boutons de « Jouer » et l'écran des salons sont des **dessins faits à la
+main**, scannés, détourés et posés tels quels.
+
+| Dessin | Ce qu'il devient |
+|---|---|
+| Un torrent bleu | ⚔️ la tuile **Course VS.E** |
+| Des bambous, ruban NEW | ♾️ la tuile **Course Infinity** |
+| Un chantier, panneau DEV | 🚧 la tuile du **troisième mode** |
+| Un avis de recherche | 🥷 le **choix du guerrier** |
+| Une enseigne peinte | 🏋️ l'**entraînement** |
+| Une flèche dorée | ← le **retour**, dans tous les en-têtes |
+| Une plaque rose et un sceau jaune | 🔑 le **code de salon** et son bouton |
+| Une planche de bois à quatre rangées | 🪵 la **liste des salons ouverts** |
+
+### Ils vivent dans `src/ui/`, pas dans `public/`
+
+⚠️ Et c'est la réponse au piège qu'on a payé sur le bouton pause. Une image de
+`public/` n'est pas touchée par Vite : son adresse reste littérale, et une
+adresse **relative** écrite dans la feuille de style se résoudrait en production
+contre `/assets/`, où la feuille est empaquetée — donc un 404, invisible en
+développement. Sous `src/`, Vite réécrit chaque `url()`, y met une empreinte, et
+**refuse de compiler** si le fichier manque. Le défaut ne peut plus atteindre le
+joueur.
+
+⚠️ **Jamais d'adresse rangée dans une variable CSS.** C'est exactement ce qui
+avait caché le problème la première fois : chaque dessin est cité en clair dans
+sa règle, là où l'empaqueteur peut le voir.
+
+### Découpés dans le navigateur, faute de mieux
+
+La planche arrive en **un seul scan**, couché d'un quart de tour, huit dessins
+sur la même page. Ni Python, ni ImageMagick, ni `sharp` sur cette machine — mais
+le navigateur sait décoder un WebP, pivoter, découper et ré-encoder. Le découpage
+s'est donc fait dans une page, et un petit serveur local a reçu les morceaux.
+
+Les limites de chaque dessin ne sont pas pointées à la main : on cherche les
+**composantes connexes** de l'encre, après un léger épaississement qui recolle
+les traits d'un même dessin sans souder deux dessins voisins. Le cadre très pâle
+de la page les soudait tous : il a fallu durcir le seuil d'encre.
+
+⚠️ **En WebP, pas en PNG : 250 ko au lieu de 1,3 Mo** pour les mêmes images. Un
+scan est une photo — du grain partout — et le PNG ne sait pas l'abréger.
+
+### ⚠️ Les tuiles ne sont PAS détourées, et c'est une correction
+
+Au premier passage, les huit dessins étaient allés au détoureur. Le torrent de
+« Course VS.E » en est ressorti **éteint** : ses blancs d'écume et ses bleus les
+plus clairs tombaient dans la distance du papier, ils sont donc devenus
+transparents — et le fond sombre du menu est passé au travers. Une scène de
+neige et d'eau vive affichée en bleu nuit.
+
+La règle est donc la forme du dessin, pas l'habitude :
+
+| | |
+|---|---|
+| **Rectangulaire** (les trois tuiles) | aucun détourage — le dessin garde son papier, et toutes ses couleurs |
+| **Découpé** (bandeaux, flèche, plaque du code) | détouré, mais au ras : on mange le papier depuis les bords, sans décomposer les pixels de bordure |
+
+Le détoureur du bouton pause décompose les bords anticrénelés pour éviter un
+liseré pâle ; c'est ce qu'il faut pour un dessin posé sur un fond sombre, et
+c'est précisément ce qui mangeait les clairs d'une scène. Les pièces découpées
+passent donc par un remplissage depuis les bords qui ne touche à aucune couleur.
+
+⚠️ **Le papier, c'est « clair ET gris ».** Premier essai : on effaçait ce qui
+était à moins de 24 de la teinte échantillonnée dans un coin. Trop étroit — le
+scan n'a pas un blanc uniforme, et il restait un liseré pâle autour
+d'« Entraînement » et du panneau de chantier. La règle porte maintenant sur la
+CLARTÉ (plus de 196) et sur l'absence de teinte (saturation sous 0,22) : le rose
+de la plaque du code et le bois du tableau, eux, ont une teinte franche et
+restent, même très clairs.
+
+⚠️ **Et l'on repasse pour le halo.** Les pixels anticrénelés, entre le papier et
+le trait, sont un peu moins clairs : un second passage les efface (seuil 172),
+mais SEULEMENT s'ils touchent ce qui vient de partir. Mesuré sur le bandeau de
+l'entraînement : 14 193 pixels, là où le premier essai n'en avait vu aucun.
+
+### Les personnages, en noir pour de bon
+
+Ils étaient noirs par accident : leurs corps blancs, détourés, laissaient voir le
+fond sombre du menu. En rendant ses couleurs à la scène, ils sont redevenus
+blancs — et le joueur les voulait noirs.
+
+Ils sont donc **peints** en noir, corps par corps : un remplissage depuis un point
+intérieur, borné par les traits du dessin. Le personnage de gauche a demandé une
+autre règle — son corps est gris-blanc au milieu d'une eau bleu pâle, donc c'est
+la SATURATION qui les sépare, pas la clarté. Noirs dans l'image, ils le restent
+quel que soit le fond.
+
+### Les mots des dessins, plus nets
+
+« Entraînement » et « Course Infinity » sont écrits à la main sur des fonds
+colorés : au format d'une tuile, ils se lisaient mal. Le contraste et la
+saturation sont donc poussés **au découpage** (×1,3 et ×1,2), une fois pour
+toutes — pas au rendu, où un filtre CSS coûterait à chaque image affichée.
+
+### 🌊 L'eau coule
+
+Le dessin de « Course VS.E » est un torrent : figé, il n'en a que la forme.
+
+Un **second calque** ne porte que les pixels bleus du torrent. Ils ne sont pas
+détourés à la main mais choisis par leur **teinte** (172° à 246°), ce qui écarte
+le violet des berges et le noir des silhouettes. Une lueur traverse ce calque en
+biais, sans fin : ce qui bouge est la **lumière sur l'eau**, pas le dessin —
+déplacer l'image l'aurait déformée ou aurait laissé un trou derrière elle.
+
+⚠️ **Le calque s'arrête au cadre.** Les deux bandes grises, en haut et en bas du
+dessin, sont d'un bleu-gris qui tombe dans la même teinte que l'eau : la lueur
+leur passait dessus, et c'est le cadre qui semblait couler.
+
+⚠️ **Et le nom passe AU-DESSUS de la lueur** (`z-index`), sinon elle lui glisse
+sur les lettres.
+
+**🎋 L'eau des bambous coule aussi**, sur la tuile Infinity : quatre segments
+cyan, choisis par la même règle de teinte, que le violet du fond et le vert des
+bambous ne franchissent pas.
+
+⚠️ **Les deux lueurs ne battent pas ensemble** : 3,8 s pour le torrent, 4,6 s
+pour les bambous. Synchronisées, deux tuiles voisines se seraient lues comme un
+clignotant.
+
+### 🖌️ L'effet pinceau
+
+Les dessins portent leurs propres mots ; ceux que le JEU écrit — un pseudo, le
+nom du guerrier choisi, un code de salon — devaient leur ressembler, sinon
+l'écran se lit en deux voix.
+
+Pas de police d'écriture chargée pour ça : un fichier de plus à attendre, et un
+rendu qui saute quand il arrive. Le texte est **masqué par une trame d'encre**
+(`encre.webp`, fabriquée au canvas : des traînées dans le sens du geste, et des
+manques là où le poil du pinceau saute). La lettre garde sa couleur — crème sur
+les bandeaux sombres, brun sur le bois clair.
+
+⚠️ **Un navigateur qui ignore `mask-image` affiche le texte normalement.** On
+perd le grain, jamais le mot.
+
+### 🪵 La planche des salons
+
+Le dessin porte **quatre rangées** ; la liste en affiche zéro, deux ou dix. Il ne
+pouvait donc pas servir de fond tel quel — les traits ne seraient jamais tombés
+sous les vrais salons. On en tire deux choses : le **cadre**, découpé en
+`border-image` depuis `salons-cadre.webp` (la planche recadrée au ras du dessin,
+sans la marge transparente qui décalait le cadre), et une **trame de bois** prise
+entre deux rangées dans la planche d'origine, répétée à l'intérieur. Chaque salon
+est une ligne soulignée à l'encre, comme sur le dessin, et toute la ligne est le
+bouton pour rejoindre.
+
+⚠️ **La découpe en neuf morceaux s'arrête avant les traits dessinés** : 19 px en
+haut, 29 px à droite, 32 px en bas, 15 px à gauche. Plus large, elle emportait le
+début des rangées, qui réapparaissaient en petits tirets noirs le long du bord.
+C'est `border-width` qui agrandit le cadre et la partie marron, sans toucher à
+cette découpe.
+
+## 🎬 Les boutons répondent
+
+Deux registres, et ils ne parlent pas au même joueur.
+
+**Le pressage vaut partout, doigt compris.** C'est le seul retour dont dispose
+un téléphone — pas de survol, pas de curseur — et il n'en avait aucun qui DURE :
+`scale(0.97)` sans transition, c'est un saut, pas un geste. Descente sèche
+(0,07 s), remontée qui rebondit (0,22 s, courbe qui dépasse) : c'est l'asymétrie
+qui donne la matière. La pause du HUD s'enfonce aussi — c'est le bouton le plus
+touché du jeu, et toujours en pleine course.
+
+**Le survol reste sous `hover: hover` et `pointer: fine`.** Sur un écran
+tactile, `:hover` reste COLLÉ après le tap : le bouton qu'on vient de toucher
+garderait son engrenage en rotation jusqu'au tap suivant. *Vérifié en fenêtre
+mobile émulée : la requête média répond faux, et le pressage, lui, reste.*
+
+| | Au survol |
+|---|---|
+| Plein | il se soulève de 2 px, son ombre se creuse |
+| Discret (`.ghost`, `.secondary`) | sa bordure s'allume dans l'or de l'estampe |
+| Onglet (`.seg`) | il s'éclaire **sans se soulever** — il vit dans une rainure |
+| Retour `‹` | il part vers la GAUCHE : la direction dit la fonction |
+| Mort (`:disabled`) | **rien** |
+
+⚠️ **Un bouton mort ne bouge pas.** « En cours de dev… » qui se soulève promet
+qu'il répond, et l'on tape dessus trois fois avant de comprendre : tout le
+travail du liséré tireté serait défait par deux pixels.
+
+⚠️ **L'icône vit dans son propre `<span class="ic">`.** Un nœud de texte ne se
+transforme pas : dans « ⚡ PARTIE RAPIDE » d'un seul bloc, c'est l'étiquette
+ENTIÈRE qui partirait avec l'éclair. Dix-huit boutons portent ce span, et chacun
+a son geste — l'engrenage tourne, la coupe se soulève, l'éclair frappe, la
+lanterne se balance, le torii grandit, le rouleau se déroule, le message part.
+Une icône qui bouge dit ce que fait le bouton avant qu'on ait lu le mot.
+
+⚠️ **Le bleu du lobby garde sa propre lueur.** Le survol général creuse une ombre
+VERMILLON, et un bouton bleu posé sur un halo rouge a l'air d'une erreur de
+rendu. La feuille balayée n'avait que deux cas : le retour au lobby, et le vert
+du « prêt ».
+
+⚠️ **Les tuiles de Jouer arrivent en `backwards`, jamais en `forwards`.** Une
+animation en `forwards` garde la main sur `transform` APRÈS la fin : elle
+écraserait le `translateY(-2px)` du survol, et les tuiles seraient les seuls
+boutons du jeu à ne pas se soulever. `backwards` évite aussi de poser
+`opacity: 0` sur la tuile elle-même — donc rien ne reste invisible quand le
+mouvement est coupé. *Vérifié : animation coupée, les cinq tuiles restent à
+opacité 1.*
+
+⚠️ **Le bloc « mouvement réduit » ne nomme plus les boutons un par un.** Ils
+étaient cinq, ils sont dix-huit : une liste nominative se serait désynchronisée
+au premier bouton ajouté, et personne ne s'en serait aperçu — un défaut
+d'accessibilité ne se voit pas sur l'écran de celui qui l'écrit. Le PRESSAGE, en
+revanche, reste : il devient instantané, sans rebond. On coupe le mouvement
+décoratif, pas le retour.
+
 ## 🧭 Le chemin de retour dans les menus
 
 Les écrans retiennent **d'où l'on vient** dans une **pile**, pas dans un repère
@@ -295,6 +1384,18 @@ Une pile retient le chemin entier, quelle que soit sa profondeur. Les écrans
 **racines** (titre, liste des salons, salon, résultats) l'effacent en y entrant :
 on y arrive, on n'y revient pas — sans quoi un chemin abandonné renverrait plus
 tard vers un salon déjà quitté.
+
+### ⚔️ La seule exception : Course VS.E
+
+La liste des salons est une racine, et le reste. Mais on y **descend** désormais
+depuis la tuile « Course VS.E », et un retour qui renvoie à l'écran-titre fait
+perdre sa place : on regardait les salons ouverts, on revient en arrière, et il
+faut rouvrir « Jouer » pour retrouver les modes.
+
+`showSalon()` garde donc les deux : l'effacement d'abord — un salon abandonné ne
+laisse toujours aucune marche fantôme — **puis** on repose la seule marche qui
+compte, et seulement si l'on venait de « jouer ». Toute autre arrivée reste une
+racine, sans rien derrière elle.
 
 ```bash
 npm run nav:test     # rejoue les parcours, dont celui qui sortait du salon
@@ -564,6 +1665,478 @@ On ne sonde que les **membres solides**. Les queues, capes et écharpes traînen
 volontiers plus bas : les inclure relèverait le corps entier pour sauver un
 bout de tissu, et la glissade se jouerait debout.
 
+
+
+## ⏸ La pause — et pourquoi elle n'existe pas en ligne
+
+Un bouton dans le coin haut-droit, au-dessus des rouleaux. Il n'apparaît qu'en
+course : au menu ou sur l'écran de fin, il n'y a rien à arrêter, et le voile
+masquerait ce qu'on est en train de lire.
+
+⚠️ **En ligne, on ne met RIEN en pause.** Les autres continuent de courir. Figer
+sa propre piste donnerait un écran menteur : on reprendrait cinq secondes plus
+tard en ayant traversé cinq secondes d'obstacles sans les voir. Le voile s'ouvre
+quand même — il faut pouvoir quitter — mais le jeu tourne derrière, et le texte
+le dit franchement au lieu de laisser croire à un répit.
+
+| | Hors ligne | En ligne |
+|---|---|---|
+| Le jeu | **arrêté** | continue |
+| Le bouton | ▶ REPRENDRE | ↩ RETOUR À LA COURSE |
+| La reprise | **3, 2, 1** | immédiate |
+| Quitter | retour au menu | `net.leave()` **puis** retour au menu |
+
+Le `leave` n'est pas une politesse : sans lui, le salon nous garderait en course
+et les autres attendraient un coureur qui ne franchira jamais la ligne.
+
+### Comment le jeu s'arrête vraiment
+
+⚠️ **`dt` passe à zéro, et c'est tout.** Chrono, distance, sorts, flammes,
+lourdeur : tout est écrit en `x += v * dt`, donc tout s'arrête de soi-même. Un
+drapeau lu à **un seul endroit** ne peut pas être oublié dans un coin du code —
+là où traiter chaque cas séparément aurait laissé passer quelque chose.
+
+⚠️ **On consomme quand même le delta avant de le jeter.** `getDelta` remet le
+compteur à zéro ; sans cet appel, le temps de la pause s'accumulerait et la
+reprise l'avalerait d'un coup — le coureur ferait un bond de plusieurs mètres à
+travers les obstacles. *Vérifié : 62 m avant la pause, 79 m une seconde et demie
+après la reprise. Aucun saut.*
+
+
+### ⏳ La reprise en 3, 2, 1
+
+Reprendre ne relance plus la course à l'instant du clic. Le doigt qui vient de
+toucher « Reprendre » est encore en l'air, loin de la piste : repartir tout de
+suite, c'est se prendre l'obstacle qu'on avait devant soi avant d'avoir reposé les
+yeux dessus. Trois secondes, et le **même 3-2-1 qu'au départ** — un décompte qu'on
+connaît déjà n'a pas besoin d'être expliqué.
+
+⚠️ **Le monde reste figé pendant le décompte, et le verrou des gestes reste mis.**
+Un swipe nerveux pendant le « 2 » ne doit pas faire sauter le coureur avant le GO.
+
+⚠️ **Pas de décompte là où rien n'était figé** : en ligne (la course a continué
+sans nous — décompter ferait perdre trois secondes de plus à celui qui revient),
+pendant le 3-2-1 du départ (qui est déjà un décompte, et qui repart tout seul là
+où il s'était arrêté), et sur une fiche du tutoriel (la piste est gelée de toute
+façon).
+
+⚠️ **Il avance au temps BORNÉ de la boucle**, pas à l'horloge murale. Un onglet mis
+en arrière-plan pendant le « 2 » ne reçoit plus d'images : à l'horloge murale, le
+décompte expirerait sans témoin et la course repartirait pendant qu'on regarde
+ailleurs.
+
+Remettre en pause pendant le décompte l'annule et fige de nouveau.
+
+*Vérifié dans une vraie course : 3 à 0 ms, 2 à 1 010 ms, 1 à 2 010 ms, GO à
+3 010 ms. Le chrono reste à 29,0 s jusqu'au GO, puis repart. Une pause pendant le
+décompte : le chiffre disparaît, et le chrono ne bouge plus.*
+
+### ⌨️ La touche T, et le bouton discret
+
+Sur PC, **T** met en pause et l'en sort.
+
+
+⚠️ **Et l'aide le dit.** La touche **T** et les règles du mode sans fin —
+cinq obstacles, les jarres qui alourdissent, le thé qui lave, le kunai qui fait
+sauter le mur, la carte qui recommence — sont écrites dans l'écran **Aide**.
+C'est le seul écran qu'un joueur ouvre pour comprendre ; des règles qui ne
+vivent que dans le README ne servent qu'à nous.
+
+> ⚠️ **Le bouton n'a longtemps répondu à rien, et mes essais ne l'ont pas vu.**
+> `#hud` est en `pointer-events: none` — et il le faut, sinon ce calque avalerait
+> les swipes destinés à la piste. Mais la règle s'**hérite**, donc elle éteignait
+> aussi le seul enfant qui doit se laisser toucher.
+>
+> Le défaut est passé au travers parce que je déclenchais le bouton en
+> JavaScript (`.click()`), ce qui **court-circuite le test de collision du
+> pointeur** : le code s'exécutait, alors qu'un vrai doigt — et une vraie souris
+> — n'atteignait jamais le bouton. Mesuré depuis : sans `pointer-events: auto`,
+> `elementFromPoint` au centre du bouton rend `game`, le canevas du jeu ; avec,
+> il rend `btnPause`.
+>
+> **La leçon vaut au-delà de ce bouton : un `.click()` ne teste pas qu'un bouton
+> est cliquable.** Pour ça, il faut viser des coordonnées et vérifier ce qui se
+> trouve dessous.
+>
+> Un toucher sur le bouton est aussi **arrêté** là (`stopPropagation`) : les
+> gestes de jeu sont écoutés sur `document.body`, et sans ça deux appuis
+> rapprochés sur la pause auraient lancé un **sort** en même temps.
+⚠️ **Elle est lue AVANT le verrou des entrées.** Derrière lui, on pourrait mettre
+en pause et jamais en sortir : il faudrait aller chercher la souris, ce qui vide
+la touche de son intérêt.
+
+⚠️ **Et elle lit le VOILE, pas `enPause`.** En ligne le voile s'ouvre sans rien
+figer, donc `enPause` y reste faux : se fier à lui rouvrirait le voile à chaque
+appui au lieu de le refermer — la touche ne servirait à rien précisément là où la
+souris est la plus loin.
+
+Le rappel « (ou la touche T) » n'apparaît que sur un appareil à **pointeur fin**
+— une souris, donc un clavier. Sur un téléphone il parlerait d'une touche qui
+n'existe pas, à côté d'un bouton qu'on a déjà sous le pouce.
+
+**Le bouton, lui, a maigri : 34 px au lieu de 44.** Mais 44 px reste le minimum
+tenable pour un pouce — en dessous, on rate le bouton et le geste devient un
+**swipe**, c'est-à-dire qu'on saute au lieu de mettre en pause, en pleine course.
+
+⚠️ On a donc réduit le **dessin**, pas la **cible** : un `::after` invisible
+déborde de 6 px tout autour, ce qui rend 46 px de zone touchable sous un carré de
+34. Le bouton paraît discret sans devenir difficile à viser.
+### Le verrou des entrées
+
+⚠️ **Un seul garde, dans `Input`, pas sept dans les gestes.** Les uns après les
+autres, on en oublie un — et celui qu'on oublie est justement celui qui fait
+sauter le joueur derrière l'écran de pause.
+
+Un simple `pointer-events` sur le voile n'aurait pas suffi : les écouteurs vivent
+sur `document.body`, donc les gestes faits **sur** le voile remontent jusqu'à
+eux, et le clavier ne passe pas par le voile du tout. D'où `bloque()`, interrogé
+par les quatre écouteurs (clavier, souris, `touchstart`, `touchend`).
+
+*Vérifié : cinq touches et un clic pendant la pause, le compteur n'a pas bougé
+d'un mètre.*
+
+> ⚠️ Les styles de bouton vivaient sous `#overlay button` — or le voile de pause
+> n'est pas dans `#overlay`. Ses deux boutons s'affichaient donc **nus**,
+> rectangles blancs du navigateur au milieu d'un jeu sombre. Vu à l'écran, et
+> corrigé en partageant le sélecteur : ces styles ne sont pas une affaire
+> d'écran de menu, mais d'interface entière.
+## ♾️ La course sans fin
+
+Pas de ligne d'arrivée, pas de rivaux, pas de chrono : on court jusqu'à ce que
+les flammes vous rattrapent, et l'on marque en **mètres**.
+
+### 🟩 Un bouton plein, en jade
+
+Dans le menu **Jouer**, « Course sans fin » est un bouton **plein**, comme
+« Partie rapide » — mais vert au lieu de vermillon.
+
+Il était en contour discret, ce qui le rangeait visuellement avec les écrans de
+réglage alors qu'il **lance une course**. Ce sont les deux seuls boutons de cet
+écran qui font partir tout de suite ; ils doivent se ressembler.
+
+Et deux teintes plutôt qu'une, parce qu'ils sont voisins : sur un bouton qu'on
+vise du pouce sans relire, la **couleur** dit lequel des deux on va lancer.
+
+⚠️ Le jade `#3fa673` n'est pas le `#2f6050` du bouton « prêt » du salon. Ce
+dernier est plus sombre et dit un **état** — « je suis prêt » — pas une action.
+
+### La règle tient en une phrase
+
+**Cinq obstacles encaissés, et c'est fini.** Chacun rapproche le feu d'un
+cinquième ; au cinquième, il vous prend.
+
+⚠️ **Cinq COUPS, pas cinq rencontres.** Deux façons de croiser un obstacle sans
+rien payer :
+
+| Ce qui arrive | Compté ? | Pourquoi |
+|---|---|---|
+| 🛡️ L'armure encaisse | **non** | C'est tout l'intérêt de l'armure. La faire compter quand même la viderait de son sens |
+| 🧗 On escalade | **non** | On a franchi l'obstacle, pas subi. Le prix est déjà payé en vitesse |
+| 💥 On trébuche | **oui** | La seule branche où l'on perd vraiment son élan |
+
+Ce n'est pas trois règles mais une seule, et le code le dit : le compteur
+s'incrémente **dans la branche du trébuchement**, celle qui casse la vitesse.
+L'armure et l'escalade sont des branches sœurs, en amont ; elles ne peuvent pas
+compter par construction, sans qu'on ait à les traiter à part.
+
+**Le compteur ne redescend jamais.** C'était tentant — récompenser une longue
+série propre en éloignant un peu les flammes — mais « cinq obstacles et c'est
+fini » deviendrait « cinq obstacles rapprochés ». Une règle qu'on ne peut plus
+énoncer en une phrase ne se retient pas, et le joueur ne saurait plus combien il
+lui reste de droit à l'erreur.
+
+
+### Ce que le mode retire, et pourquoi
+
+**Pas de départ canon.** Le martèlement du 3-2-1 départage deux coureurs sur
+quelques dixièmes — or ici on court seul, contre les flammes. Gagner 0,3 s sur
+personne ne rapporte rien, et l'exiger avant **chaque** partie d'un mode où l'on
+recommence beaucoup n'est plus un choix tactique : c'est une corvée à l'entrée.
+
+⚠️ **On part donc à pleine vitesse** (22, la croisière). Laisser la vitesse de
+départ à vide punirait le joueur pour un mécanisme qu'on lui a *retiré*, et il
+passerait ses premières secondes à rattraper une lenteur qu'il ne pouvait pas
+éviter.
+
+**Quatre rouleaux sur dix.** La piste ne fait plus tomber que 🛡️ l'armure,
+🕊️ le saut de la grue, 🍵 le thé et 🎯 le kunai. Les six autres visent un
+**adversaire** ou parent un sort reçu — or on court seul : ils tomberaient sur
+une cible qui n'existe pas. Un rouleau sur deux sans effet, ce n'est pas un mode
+plus difficile, c'est un ramassage qui ment.
+
+> ⚠️ Le 🎯 kunai est gardé sur demande, mais il vise lui aussi un adversaire :
+> sans rival devant, il part dans le vide (« …mais tu mènes déjà ! ») et libère
+> son emplacement. Il est donc, en l'état, un ramassage sans effet.
+
+
+
+### 🟢🗺️ Les pots verts, versés à chaque carte bouclée
+
+Ce que l'arrivée fait pour une course en ligne, la **fin de tronçon** le fait
+ici : tous les 1 920 m, la carte recommence et la récolte est versée.
+
+⚠️ **Boucler la carte NE REND AUCUNE VIE.** On garde le même droit à l'erreur du
+premier mètre au dernier. Autrement, qui tient un tour ne perdrait jamais, et
+« cinq obstacles » deviendrait « cinq par carte » — une règle qu'on ne peut plus
+énoncer d'une phrase.
+
+⚠️ **Un versement refusé n'est plus perdu.** Le serveur n'accepte qu'un
+versement par minute ; en course ordinaire on ne verse qu'à l'arrivée, le cas ne
+se posait pas. Ici on verse à chaque tronçon, et une carte bouclée un peu vite
+passe sous le délai — la récolte est donc **remise de côté** pour le tour
+suivant au lieu d'être jetée.
+
+⚠️ **LA RARETÉ EXTRÊME EST VOULUE — ne la « corrige » pas.**
+
+Un tronçon porte 0, 1 ou 2 pots, tirés au sort : 3 % deux, 17 % un, **80 %
+aucun**. Et il faut **survivre à une carte complète** (1 920 m) pour encaisser.
+Les deux conditions se multiplient.
+
+Mesuré : des parties d'essai finissaient entre **175 et 1 238 m**, donc toutes
+sous la barre des 1 920 m. En clair, **presque aucune course ne verse quoi que ce
+soit** — c'est un exploit, pas un revenu.
+
+Ça ressemble à un défaut d'équilibrage, et ç'aurait pu en être un : le réglage
+vient des courses, où un tronçon = une course entière. La question a été posée,
+et la réponse est de le **laisser rare**. C'est écrit ici pour que le prochain à
+passer ne prenne pas cette rareté pour un oubli et ne monte pas le taux « pour
+réparer ».
+
+### 🏺 Les jarres alourdissent, le thé lave
+
+Percuter une poterie ne coûte plus seulement l'instant du choc : **ça alourdit,
+et ça reste**. Chaque jarre encaissée retire 7 % de vitesse de croisière,
+définitivement — jusqu'au 🍵 **thé**, qui remet à neuf.
+
+⚠️ **C'est ce qui redonne un rôle au thé.** Il ne lavait que les afflictions
+(poison, chaînes, fumigène), toutes envoyées par un *adversaire* — donc
+inexistantes ici. Un rouleau qui ne peut jamais rien soigner est un rouleau
+mort ; celui-ci répond maintenant à un mal qu'on peut vraiment attraper.
+
+⚠️ **Et il y a un plancher : 40 % de perte au maximum.** Sans lui, une poignée
+de jarres ramènerait la course à l'arrêt et il n'y aurait plus rien à jouer —
+juste à attendre les flammes. Assez pour que ça pèse, jamais assez pour que la
+partie soit finie sans l'être.
+
+**Une jarre ne compte PAS dans les cinq coups.** Elle se contourne sans rien lire ;
+la faire compter doublerait sa punition et rendrait la règle des cinq impossible
+à énoncer simplement.
+
+
+### Un relevé de fin, pas un podium
+
+⚠️ **Un podium à trois marches suppose trois coureurs.** En course sans fin il
+n'y en a qu'un : deux marches restaient vides, et un podium creux se lit comme un
+abandon — ou pire, comme des adversaires qu'on aurait manqués.
+
+On montre donc les seuls chiffres qui aient un sens en solitaire :
+
+| Ligne | Ce qu'elle dit |
+|---|---|
+| **Cette course** | Ce qu'on vient de faire — en évidence, c'est elle qu'on cherche des yeux |
+| **Ton record** | Le meilleur de tous les temps. Quand on vient de le battre, il devient « Ancien record » et montre ce qui a été **dépassé** — « tu as fait 1240, ton record est 1240 » n'apprendrait rien |
+| **Course précédente** · **Celle d'avant** | Les deux d'avant, pour voir si l'on progresse |
+
+⚠️ **Il a fallu passer le stockage en JOURNAL chronologique.** Le tableau était
+trié par distance et coupé aux dix meilleures : « les deux courses d'avant » se
+mettaient alors à montrer des courses vieilles de plusieurs jours dès qu'on
+enchaînait quelques parties moyennes, et une mauvaise course disparaissait
+aussitôt de l'histoire. `chargerInfini` rend maintenant le journal (30 courses,
+la plus récente en tête) et `meilleuresInfini` trie quand il s'agit de classer.
+Deux questions différentes, deux lectures.
+
+#### ⚠️ Le podium doit REVENIR — c'est l'invariant à ne pas casser
+
+Le relevé ne remplace le podium **que** dans la course sans fin. Les trois autres
+écrans de fin — entraînement, course en ligne, banc d'essai — n'en savent rien et
+gardent leurs trois marches.
+
+Tout tient dans une ligne :
+
+```ts
+this.el.podium.classList.toggle('hidden', !!opts.resume)
+```
+
+⚠️ **Le piège n'est pas « le podium disparaît en infini », c'est « il ne revient
+pas après ».** Masquer sans jamais remontrer laisserait l'entraînement suivant
+avec un écran de fin vide — et le défaut ne se verrait qu'en enchaînant les deux
+modes dans cet ordre, ce que personne ne fait en testant une seule chose.
+
+`toggle` avec un second argument **retire** la classe quand `resume` est absent :
+le podium se rétablit donc de lui-même. Si un jour on remplace cette ligne par un
+`add('hidden')` conditionnel, il faudra un `remove` en face.
+
+**Pour le vérifier sans courir 1 920 m**, la console de développement offre
+`__sorts.fin(n)` — il monte un podium de `n` coureurs à la demande :
+
+```js
+document.getElementById('podium').classList.add('hidden') // on simule l'après-infini
+__sorts.fin(4)                                            // le podium doit revenir
+```
+
+
+### 🗺️ Les décors sont tirés au sort
+
+Un cycle vaut trois **créneaux** de 640 m. En course sans fin, ils défilent
+indéfiniment et **leur ordre est tiré au sort** — village, puis peut-être le
+pont, peut-être la neige, puis un autre.
+
+Trois règles, et chacune répare un défaut qu'on verrait tout de suite :
+
+| Règle | Sans elle |
+|---|---|
+| **Le premier est toujours le village en flammes** | Ouvrir sur la neige un coup sur trois donnerait l'impression de tomber au hasard dans une partie déjà commencée |
+| **Jamais deux fois le même d'affilée** | Deux créneaux identiques, c'est deux quarts de cycle du même décor — **960 m** — ça ne se lit pas comme du hasard, mais comme un bug d'affichage |
+| **Tiré de la GRAINE, pas de `Math.random`** | La piste ne serait plus rejouable, ni identique pour deux joueurs qui la partagent |
+
+⚠️ **L'ambiance suit le même tirage.** `ambianceA` accepte désormais l'ordre des
+créneaux : sans ça on courrait dans la neige sous la lumière orange du village,
+et l'on entendrait le crépitement des flammes au clair de lune. Le jeu ne
+recalcule plus le décor de son côté — il le **demande** à la piste
+(`track.biomeA`), seule à connaître le tirage.
+
+Le tirage est **mémorisé** : chaque créneau dépend du précédent, et sans cache
+`biomeA` referait toute la chaîne depuis zéro à chaque image *et* pour chaque
+obstacle qui apparaît.
+
+### ⚠️ La jarre dorée rendait les sorts qu'on avait retirés
+
+Les quatre rouleaux du mode (armure, grue, thé, kunai) étaient bien filtrés…
+pour les **rouleaux**. La jarre **dorée**, elle, tirait son sort ailleurs — dans
+`buildJarrePlan` — et puisait dans la table complète. Elle rendait donc poison,
+miroir, fumigène et chaînes : précisément les quatre écartés.
+
+**Le banc ne l'avait pas vu parce qu'il vérifiait `tirerParchemin`, et la dorée
+ne passe pas par là.** Une table filtrée ne suffit pas : il faut vérifier *tous*
+les chemins par lesquels un sort peut arriver dans la main du joueur. Le banc
+couvre maintenant les deux.
+
+⚠️ Le nombre d'appels à `rng()` ne change pas avec la table — un seul dans les
+deux cas. Le plan reste une pure fonction de la graine, et deux joueurs en duel
+voient la même piste.
+### 🏺 Le compteur de jarres
+
+**En bas à droite**, petit et permanent, façon pièces de Mario Kart : `🏺 3 −21 %`.
+
+⚠️ **Il porte le pourcentage, pas seulement le compte.** Un compteur seul dirait
+« 3 » sans dire trois quoi ; ce qui manque, c'est de la vitesse.
+
+⚠️ **Et il est ancré hors de la rangée du HUD.** `#hud` est un flex en ligne :
+laissé dedans, le compteur se rangeait à *droite* du chrono, en plein dans la
+bande où vivent les pastilles de dégâts — mesuré à l'écran, il mordait dessus.
+
+Il occupe donc le **seul coin encore libre** : le haut porte le chrono, les
+pastilles et la pause ; la gauche, la colonne de progression. Sa marge basse est
+généreuse pour le remonter au-dessus de la zone où le pouce se pose sur mobile.
+
+### 🎯 Le kunai fait sauter les murs
+
+Sans rival devant, le kunai partait dans le vide. Il vise donc la **piste** : il
+détruit le prochain **mur**, et rien d'autre.
+
+⚠️ **Et il va TOUT DROIT.** Seuls les murs de **ta voie** sautent. Une lame qui
+partirait en biais chercher le mur d'à côté ne se lirait pas — on la voit filer
+devant soi — et elle rendrait le rouleau meilleur qu'il n'y paraît : il faudrait
+deviner ce qu'il va choisir. Tout droit, on sait exactement ce qu'on détruit
+avant d'appuyer. *(Vérifié : 0 tir en biais sur 338 destructions.)*
+
+⚠️ **Le mur seulement.** Barrières et barres hautes se sautent ou se glissent :
+elles ne coûtent rien à qui les lit à temps. Le mur est le seul obstacle qu'on ne
+peut pas franchir proprement — on l'escalade, et l'escalade se paie en vitesse.
+Un kunai qui ferait sauter n'importe quoi vaudrait beaucoup ou rien selon le
+hasard de ce qui se présente ; limité au mur, il répond toujours à la même
+question : « celui-là, je ne veux pas le grimper ».
+
+Sans mur en vue, **le rouleau est rendu** : le gâcher sur un vide punirait d'avoir
+appuyé une seconde trop tôt.
+
+*Le banc le vérifie sur le vrai `Track` : 341 murs détruits sur 11 520 m, et zéro
+destruction hors du plan des murs.*
+### Le droit à l'erreur, en haut au milieu
+
+Cinq pastilles : rouges pour les coups pris, creuses pour ceux qui restent. Sous
+elles, un mot court (`reste 4`, puis `DERNIÈRE`).
+
+⚠️ **Des pastilles, pas un « 2 / 5 ».** On lit un nombre de points d'un coup
+d'œil, sans quitter la piste des yeux ; un chiffre demande de le lire *puis* de
+le comparer au maximum. Sur une piste qui défile à 25 m/s, cette demi-seconde
+est un obstacle raté.
+
+Et le mot est **court** parce que la place l'est : le chrono tient le coin
+gauche, les boutons le coin droit, il ne reste qu'environ 145 px au milieu sur
+un téléphone étroit. « 6 avant les flammes » passait sous les boutons.
+### Les flammes sont un effet d'ÉCRAN, pas un décor
+
+⚠️ **La caméra est derrière le coureur et regarde devant : un mur de feu dans
+son dos ne se verrait jamais.** Le brasier envahit donc l'image par le bas et
+par les bords — là où l'œil le perçoit sans quitter la piste des yeux.
+
+Tout est piloté par **une seule variable CSS**, `--proche` (0 → 1) : le jeu n'y
+touche qu'au moment d'un coup, et la mise en scène (hauteur des flammes, emprise
+sur les bords, éclat, vacillement) vit entièrement dans `style.css`. Écrire les
+cinq paliers en dur des deux côtés aurait demandé de les tenir d'accord à jamais.
+
+Deux détails qui font la différence :
+
+- **Un feu de fond dès le premier mètre** (`--proche` part à 0,1). Sans lui, un
+  joueur qui n'a rien encaissé ne verrait aucun feu et ne saurait pas qu'il est
+  poursuivi. La règle doit s'apprendre en jouant, pas dans un écran d'aide.
+- **Pas de `z-index`.** Il en portait un, et le brasier passait alors PAR-DESSUS
+  le menu : à la mort, l'écran de fin s'affichait noyé d'orange et le bouton
+  « rejouer » devenait illisible. `#overlay` se peint en `auto`, donc selon
+  l'ordre du DOM — il suffit que le brasier soit déclaré avant lui.
+
+Le feu qui poursuit **couvre** celui du village en flammes, côté son : les deux
+se disputeraient le même bruit, et le joueur ne saurait plus lequel il entend —
+or un seul peut le tuer.
+
+### La piste se coud au fur et à mesure
+
+Une course ordinaire est décidée d'un bloc. Sans fin, il n'y a pas de bloc : on
+bâtit des **tronçons** de 1 920 m avec les mêmes générateurs, puis on décale
+leurs mètres et on les rattache. La piste sans fin est faite des mêmes morceaux
+que l'autre, mis bout à bout.
+
+Trois pièges, tous traités dans `Track.etendre()` :
+
+- **Les marges tombent au raccord.** Chaque générateur laisse des mètres calmes
+  au début et dégage la zone de sprint à la fin. Les garder creuserait plus de
+  150 m sans rien **à chaque couture** — un hoquet régulier que le joueur
+  finirait par sentir. D'où les paramètres `depart` et `garde`.
+- ⚠️ **Les plateformes à cheval sont repassées au générateur d'obstacles.** Une
+  plateforme du tronçon précédent peut déborder sur le suivant ; le générateur,
+  qui ne connaît que son propre tronçon, poserait des barrières sur les deux
+  lignes restantes sans savoir que la troisième est prise. On obtiendrait une
+  rangée **sans aucun passage** — le seul défaut vraiment injuste que cette
+  piste puisse produire.
+- **Les biomes bouclent.** `indexBiome` borne au dernier décor dès qu'on dépasse
+  la longueur : sans modulo, on courrait sur le flanc du Fuji jusqu'à la fin des
+  temps, ambiance sonore comprise.
+
+Et **la vitesse plafonne**. `distance / COURSE_LENGTH` grandit sans borne quand
+il n'y a plus d'arrivée : la croisière doublerait tous les deux kilomètres et le
+jeu deviendrait injouable au bout de quelques minutes — non par difficulté, mais
+par absurdité. On monte jusqu'au maximum d'une course ordinaire, puis on s'y
+tient. La tension vient des flammes, pas d'une vitesse que personne ne peut plus
+tenir.
+
+### Ce que le banc vérifie
+
+`npm run infini:test` fait courir le **vrai** `Track` sur six cycles (11 520 m),
+sur six graines :
+
+- le plan garde toujours de l'avance sur le coureur ;
+- une course ordinaire, elle, s'arrête bien à sa ligne d'arrivée ;
+- les biomes reviennent tous, et le 6ᵉ cycle rejoue depuis le premier décor ;
+- ⚠️ **les coutures ne concentrent pas les rangées chargées** (4,9 % contre
+  5,3 % ailleurs).
+
+> ⚠️ Ce dernier test **compare**, il ne compte pas. Une première version comptait
+> les rangées « bouchées » dans l'absolu et en trouvait 105 — y compris sur une
+> course ordinaire, pourtant juste par construction. La mesure était donc fausse,
+> pas la piste. Une mesure grossière reste utile si elle est grossière **partout
+> pareil** : on regarde si les coutures sortent du lot, ce qui est la seule chose
+> que le mode infini puisse avoir cassée.
 ## 🏆 Le classement — pourquoi le solo n'y entre pas
 
 Trois onglets, et une règle qui explique tout : **seules les courses en ligne
@@ -599,12 +2172,91 @@ Le mondial fait `distinct on (joueur)`. Sans ça, un joueur très régulier
 occuperait les vingt lignes avec ses vingt meilleures courses, et le tableau ne
 dirait plus rien de la communauté.
 
-### 🔎 Chercher un pseudo
 
-Les trois onglets portent un champ de recherche, à la place du bouton
-« Effacer » qui l'occupait. Un classement mondial sans recherche ne sert qu'à
-ceux du haut : au-delà de la première page, on ne peut plus se trouver soi-même
-ni suivre un camarade.
+### ⚔️ / ♾️ Deux catégories, parce qu'elles ne se comparent pas
+
+L'écran des scores s'ouvre sur un choix : **Course VS.E** ou **Course Infinity**.
+
+⚠️ **Ce n'est pas un rangement, c'est une nécessité.** Une course se mesure en
+**secondes** et le plus petit gagne ; l'infini se mesure en **mètres** et c'est le
+plus grand. Les mêler dans un même tableau ne demanderait pas une colonne de
+plus : il faudrait trier dans **deux sens à la fois**. Deux tables, deux tris,
+aucune ambiguïté — et le titre de l'écran suit (« Meilleurs temps » / « Plus
+longues courses »).
+
+En Infinity, les trois onglets (Mondial · Local · Récentes) **disparaissent** au
+lieu de se griser : « Mondial » et « Récentes » sont servis par le serveur, qui
+ne connaît que les chronos. Les laisser en place promettrait trois lectures dont
+deux n'existent pas.
+
+Il n'y a donc pas de mondial des distances : le serveur devrait apprendre un
+second mode de calcul, **et** se défendre contre les distances trafiquées —
+puisque c'est le client qui les compte, exactement comme pour les chronos solo.
+
+### 🏆 Le classement : trois catégories, trois lectures
+
+L'écran s'ouvre sur la **catégorie** — ⚔️ Course VS.E · ♾️ Course Infinity ·
+🚧 En cours de dev. — puis, dessous, les trois lectures.
+
+| Onglet | Ce qu'on y voit |
+|---|---|
+| 🌍 **Mondial** | Les meilleurs de partout |
+| 🗺️ **Géo** | Les meilleurs **d'un endroit qu'on choisit** — pays, puis département / région / ville |
+| 🕓 **Récentes** | **Tes** courses, ton record en tête et en rouge |
+
+⚠️ **« Local » s'appelle « Géo », parce qu'il n'était pas local.** Le mot
+promettait « ce qui est sur cet appareil » ; ce qu'on y cherche, c'est *les
+meilleurs de tel endroit*. Un onglet dont le nom décrit le stockage plutôt que la
+question n'aide personne.
+
+⚠️ **Le filtre n'apparaît QUE sous Géo.** C'est tout le sens de cet onglet :
+« Mondial » montre les meilleurs de partout, « Géo » ceux d'un endroit. Le
+laisser sous les trois ferait trois fois la même chose, et l'on ne saurait plus à
+quoi sert lequel.
+
+⚠️ **Une ligne sans pays est écartée dès qu'on filtre.** Les temps enregistrés
+avant que le pays existe n'en ont pas ; les ranger sous « France » leur
+inventerait une origine.
+
+#### 🔴 Le record en tête de « Récentes »
+
+Ta meilleure course remonte en première ligne, marquée 🏆 et **en vermillon**.
+
+⚠️ **Une chronologie pure enterre le record dès qu'on rejoue** : après dix
+parties moyennes, la meilleure est hors de l'écran et l'on ne sait plus ce qu'on
+avait fait. Le reste garde son ordre, du plus frais au plus vieux.
+
+Le vermillon est **distinct de l'or** de `.premier` : ce ne sont pas les mêmes
+premières places. L'or dit « premier de tous », le rouge « ton meilleur à toi ».
+
+#### ⚠️ Deux défauts trouvés en construisant tout ça
+
+**Le pays n'était pas relu.** Il était bien *écrit* avec chaque temps local, mais
+`chargerScores` l'oubliait en reconstruisant les objets — le drapeau s'affichait
+juste après la course, puis **disparaissait au redémarrage**. Invisible en
+jouant, visible seulement en relançant le jeu.
+
+**Le serveur ne connaissait pas le pays du tout.** Ni colonne, ni champ dans les
+lignes : il n'avait jamais quitté l'appareil. D'où la migration `005` et
+l'origine qui voyage avec l'identité du joueur — dans une Map **privée**, pas
+dans l'état synchronisé : les autres joueurs n'ont rien à en faire.
+
+⚠️ **Le pays et la région sont DÉCLARATIFS.** Rien ne les vérifie et rien ne le
+peut : le drapeau est une façon de se présenter, pas un recensement.
+### 🔎 Chercher un pseudo — mais pas dans « Récentes »
+
+Le champ de recherche a pris la place du bouton « Effacer ». Un classement
+mondial sans recherche ne sert qu'à ceux du haut : au-delà de la première page,
+on ne peut plus se trouver soi-même ni suivre un camarade.
+
+⚠️ **Sous « Récentes », il disparaît.** Cet onglet ne contient que **tes**
+courses : le seul pseudo qu'on puisse y trouver est le sien. Au mieux le champ
+ne faisait rien ; au pire une lettre de trop vidait l'écran et l'on croyait
+avoir perdu ses scores.
+
+Et le champ est **vidé** en même temps qu'il est masqué. Cacher un filtre
+encore actif serait le pire des deux mondes : la liste resterait amputée, et
+la cause aurait disparu de l'écran.
 
 Deux détails qui décident si elle sert vraiment :
 
@@ -618,6 +2270,115 @@ Deux détails qui décident si elle sert vraiment :
 Aucun appel réseau de plus : les onglets ont déjà en mémoire la liste qu'ils
 viennent d'afficher. Interroger le serveur à chaque lettre aurait fait **une
 requête par frappe** pour filtrer des données déjà sous la main.
+
+### 📏 La liste écrasée à sept pixels
+
+Sur une fenêtre basse, le classement ne montrait **plus rien** : un mince trait
+entre le texte et le bouton OK, avec un bout de ligne coupé dedans.
+
+Mesuré sur une fenêtre de 420 px de haut :
+
+| | |
+|---|---|
+| Hauteur visible de la liste | **7 px** |
+| Hauteur réelle du contenu | 763 px |
+| Lignes lisibles | **0,13** |
+| L'écran défilait-il ? | **non** |
+
+Cette dernière ligne est la clé. L'écran **ne débordait pas**, donc n'offrait
+aucune barre de défilement : la liste avait absorbé à elle seule tout ce qui
+manquait, et il ne restait plus rien qui dépasse.
+
+Un écran de menu est une **colonne flex**. L'en-tête, les deux rangées
+d'onglets, la recherche et le bouton OK ont tous une taille dictée par leur
+contenu : ils ne peuvent pas rétrécir sous elle. La liste, elle, **peut** — un
+conteneur qui défile a un `min-height` implicite de **zéro**, puisque son
+contenu est déjà réputé ne pas y tenir. Le navigateur fait donc la seule chose
+possible : il prend tout le déficit sur le seul élément qui accepte de le
+prendre. Plus la fenêtre est basse, plus la liste maigrit — jusqu'à disparaître.
+
+La correction tient en un mot : `flex: none`. La liste **refuse de rétrécir**,
+garde `min(son contenu, 52vh)`, et c'est désormais l'écran qui déborde — donc
+qui défile, ce qu'il sait faire depuis toujours.
+
+| | avant | après |
+|---|---|---|
+| Liste visible (fenêtre 420 px) | 7 px | **219 px** (≈ 4 lignes) |
+| Bouton OK atteignable | oui | oui |
+| Liste visible (téléphone 812 px) | 422 px | 422 px |
+
+⚠️ **Rien ne bouge sur un téléphone normal.** Le `flex: none` ne se voit que
+là où la place manquait vraiment ; ailleurs la liste faisait déjà sa taille.
+
+⚠️ **Trois autres listes avaient le même défaut** et sont corrigées de la même
+façon : celle des salons, celle des joueurs du lobby et le podium de fin de
+course. Le défaut ne venait pas du classement mais du **motif** — une liste qui
+défile, seule élastique au milieu d'éléments rigides.
+
+### 🌍 Les couleurs qu'on porte
+
+Dans l'écran **Compte**, on choisit un **pays** et, dessous, une **région** ou
+une **ville**. Le drapeau apparaît alors à côté du nom dans les classements.
+Tout est dans [src/pays.ts](src/pays.ts) — **194 pays**.
+
+⚠️ **Aucun compte n'est nécessaire**, et c'est le point. C'est un réglage
+**local**, comme le pseudo : se déclarer breton ou marocain est une façon de se
+présenter, pas une identité vérifiée. Le bloc est d'ailleurs placé **au-dessus**
+de tout ce qui parle de connexion — plus bas, il laisserait croire qu'il faut
+d'abord s'inscrire.
+
+**Le drapeau ne coûte aucune image.** Les codes ISO à deux lettres se
+convertissent en émoji en décalant chaque lettre vers les *indicateurs
+régionaux* (`0x1F1E6 - 65`) : `FR` → 🇫🇷. Deux points de code, et le système
+dessine le drapeau. Embarquer 194 images aurait pesé plus que le jeu.
+
+**Ce qu'on propose sous le pays — trois niveaux, par ordre de finesse :**
+
+| Niveau | Qui | Exemple |
+|---|---|---|
+| 🏘️ **Département** | 🇫🇷 France | ses **101 départements**, numérotés : `29 Finistère` |
+| 🏞️ **Région** | **25 pays** — 🇧🇪 provinces, 🇨🇭 cantons, 🇯🇵 préfectures, 🇺🇸 États, 🇲🇦 🇩🇿 🇹🇳 🇸🇳 🇨🇮 régions… | 🇯🇵 47 préfectures, 🇺🇸 51 États |
+| 🏙️ **Ville** | les 168 autres | 🇨🇳 Pékin · Shanghai · Canton |
+
+⚠️ **C'est une PRIORITÉ, pas un mélange** : le plus fin d'abord, et jamais deux
+échelles dans la même liste. « Bretagne » et « Finistère » côte à côte ne se
+comparent pas — on ne saurait plus ce qu'on choisit.
+
+⚠️ **Et l'étiquette du champ suit.** Appeler « Région » les cent-un départements
+français serait aussi faux que d'appeler « Ville » les provinces belges : le
+joueur chercherait la sienne dans un menu qui ne l'a pas. Le menu ne devine pas,
+il demande à `niveauDe()`.
+
+⚠️ **ON NE DÉTAILLE QUE CE DONT ON EST SÛR.** Inventer les provinces d'un pays
+qu'on connaît mal serait pire qu'un menu court : le joueur y lirait des noms
+faux, et l'erreur nous serait invisible — c'est de la donnée, pas du code, aucun
+typage ne la rattrape. Les 168 pays restants gardent donc leurs trois villes, un
+plancher honnête. En détailler un de plus est **une ligne** dans `pays.ts`.
+
+Le format est compact à dessein : en tableaux imbriqués, ces quelques milliers de
+noms auraient fait autant de lignes que personne ne relit. **L'ordre du fichier
+est celui du menu** : on ne trie pas alphabétiquement, et la capitale — ou le
+département n° 1 — vient en tête.
+
+*Une exception assumée : le **Saint-Siège** n'a qu'une entrée. C'est un État
+d'un demi-kilomètre carré ; lui inventer deux villes serait faux, et la fausseté
+coûte plus cher ici qu'un menu court.*
+
+Trois règles tiennent le reste :
+
+- **L'étiquette suit ce que la liste contient vraiment** — « Région » ou
+  « Ville ». Appeler « Région » une liste de trois villes ferait chercher la
+  sienne dans un menu qui ne l'a pas.
+- **La région tombe avec le pays.** La garder ferait un *japonais normand*.
+  Elle est aussi **revalidée au chargement** (`valider`) : un couple incohérent
+  venu d'un `localStorage` modifié à la main se réduit au pays seul.
+- **Le pays est figé avec le temps**, pas relu du réglage courant. Changer de
+  pays ne doit pas réécrire l'histoire de ses courses passées. Il est
+  `optionnel` dans `Score` — les vieilles sauvegardes n'en ont pas, et leur
+  ligne s'affiche simplement sans drapeau.
+
+Les 194 options sont bâties **une seule fois à l'allumage** : les recréer à
+chaque ouverture de l'écran ferait ramer pour rien.
 
 ## 🟢 Les pots verts
 
@@ -767,6 +2528,14 @@ toutes dans [src/net.ts](src/net.ts) et [server/src/RaceRoom.ts](server/src/Race
 | 📋 **Liste publique** | Les salons publics ouverts, listés en temps réel. |
 | ⚡ **Partie rapide** | Remplit un salon public partagé (`joinOrCreate` sur le code `PUBLIC`) — l'auto-remplissage jusqu'à 10. |
 
+⚠️ **La partie rapide est en tête de l'écran, et en vermillon.** C'est le geste
+par défaut : on vient ici pour COURIR, et c'est la seule des deux qui parte
+tout de suite — créer un salon demande ensuite d'attendre quelqu'un, et n'a de
+sens qu'entre gens qui se connaissent. Le vermillon dit « c'est par là », le
+contour dit « et sinon, il y a ça ». Les deux inversés faisaient du cas
+particulier la porte principale, et l'on créait un salon vide en croyant lancer
+une partie.
+
 Le routage repose sur `filterBy(['code'])` : `joinOrCreate('race', { code })`
 tombe sur le salon qui porte ce code, ou en crée un. La **liste publique**
 passe par la salle `LobbyRoom` de Colyseus, tenue à jour en temps réel
@@ -779,6 +2548,33 @@ peut **lancer dès que la moitié est prête** — pas besoin d'attendre les
 traînards. Le lancement déclenche un **décompte de 10 s commun** (l'heure du GO
 est programmée à la milliseconde, comme en 1v1), puis la course. À l'arrivée,
 un **classement** de 1 à 10, et l'hôte peut **rejouer** sans quitter le salon.
+
+#### Ces 10 secondes se jouent en DEUX TEMPS
+
+| Où | Combien | Ce qu'on y fait |
+|---|---|---|
+| 🏮 **Au salon** | 6 s | On lit la liste : qui court, qui s'était déclaré prêt. Le mot d'ambiance devient un décompte vermillon, et « Prêt » / « Lancer » se verrouillent. |
+| 🏁 **Sur la grille** | 4 s | On est déjà sur la piste, à sa place. C'est là qu'on martèle pour le départ canon. |
+
+Avant, on basculait sur la piste **à la seconde même** où l'hôte lançait : on
+n'avait pas le temps de voir contre qui l'on courait. Et 4 s de grille
+suffisent — au-delà, le pouce fatigue avant le GO.
+
+⚠️ **Le serveur ne pose qu'une date** : `startAt`, l'instant du GO
+([RaceRoom.ts](server/src/RaceRoom.ts)). La coupure entre les deux temps est une
+affaire d'**affichage**, que le jeu calcule seul (`PISTE_MS` dans
+[main.ts](src/main.ts)). Les deux valeurs doivent rester d'accord, mais une
+divergence ne casserait **rien** : le GO tombe à la milliseconde près sur tous
+les téléphones quoi qu'il arrive, puisqu'il ne dépend que de `startAt`. On
+verrait seulement la grille un peu plus tôt ou un peu plus tard.
+
+⚠️ **Une course lancée s'annule si l'on quitte.** Attendre au salon ouvre une
+fenêtre qui n'existait pas quand le départ était immédiat : pendant ces 6 s, la
+graine est retenue et c'est la boucle de jeu qui la consomme à l'heure dite. Si
+on quitte entre-temps, il faut donc **l'oublier** — sinon le jeu rapatrie le
+joueur sur la piste quelques secondes plus tard, depuis le menu principal. C'est
+fait dans `backToMenu`, **passage obligé de tous les abandons** (quitter,
+annuler, erreur réseau) ; le poser sur chaque bouton en oublierait un.
 
 Un **chat** occupe l'attente. Tout ce qui vient d'un autre joueur (pseudo, message)
 est **échappé** avant affichage — on ne fait jamais confiance au client.
@@ -794,6 +2590,34 @@ Le serveur est **autoritaire** : c'est lui qui héberge le salon, donne le GO,
 relaie les sorts et tient le classement. Les clients ne font que lui raconter
 où ils en sont (20 fois par seconde). Les avatars des 9 autres sont un **pool
 recyclé** côté jeu : on n'en crée jamais en pleine course.
+
+### ⚠️ La base ne décide pas si l'on peut courir
+
+**Une course ne consulte JAMAIS Postgres.** La graine, le salon, le GO, le
+vainqueur : tout vit en mémoire, dans Colyseus. Seuls les **comptes**, la
+**boutique** et le **classement mondial** touchent la base.
+
+Cette séparation doit se voir dans le code du démarrage, et elle ne s'y voyait
+pas : les migrations étaient attendues **sans filet** juste avant le `listen()`,
+`pg` n'avait **aucun délai de connexion** (son défaut est d'attendre sans fin),
+et il manquait un écouteur `error` sur le pool — or `Pool` est un émetteur
+d'événements, et un `error` sans écouteur **arrête le processus** en Node.
+
+Résultat : une base morte emportait le jeu en ligne **tout entier**, y compris
+pour les joueurs sans compte, pendant que l'entraînement continuait de tourner
+puisqu'il ne parle à personne. Une panne d'accessoire ne doit pas coûter le
+service principal.
+
+⚠️ **Si tu ajoutes un `await` avant le `listen()`, demande-toi ce qui se passe
+quand il ne revient jamais.** C'est exactement ce qui est arrivé. Le détail des
+symptômes et la façon de les reconnaître sont dans [DEPLOY.md](DEPLOY.md).
+
+⚠️ **Et l'on ne renonce plus après un seul essai.** Le réseau privé de Railway
+n'existe pas encore quand le conteneur démarre : demander la base à la première
+ligne rend `ENOTFOUND` alors que tout va bien. On réessaie donc en arrière-plan,
+de plus en plus espacé, et la base est reprise **sans redéploiement** dès
+qu'elle répond. Une panne qui se répare toute seule ne doit pas attendre qu'un
+humain s'en aperçoive.
 
 Un **sort offensif** vise le rival le plus proche **devant** (calculé côté jeu) ;
 le serveur ne l'applique qu'à cette cible. Le 🔮 portail, lui, file tout droit
@@ -947,20 +2771,76 @@ d'asset — zéro octet à télécharger. Trois détails qui font qu'elle vit :
 
 ### La qualité graphique
 
-| Réglage | Pixels dessinés |
-|---|---|
-| **Auto** | ×2 sur PC, ×1,5 sur mobile |
-| **Belle** | ×2 |
-| **Fluide** | ×1 — 4 fois moins de pixels qu'en « Belle » |
+⚠️ **Six positions, et chacune pilote DEUX leviers — plus les pixels.**
 
-Elle ne joue **que** sur le nombre de pixels (`pixelRatio`) : c'est de loin le
-plus gros coût sur mobile, et diviser la densité par 2, c'est 4 fois moins de
-pixels à dessiner.
+C'était le défaut du réglage à deux positions : il ne jouait que sur le nombre
+de pixels, ce qui est le plus gros coût sur mobile… et le seul que la bambouseraie
+**ne paie pas**. La forêt coûte en **appels de dessin** (deux par massif, une
+vingtaine de massifs dans le champ) et en **triangles**. Un joueur qui divisait
+la densité d'écran par deux gardait ses 148 maillages visibles : il ne gagnait
+rien.
 
-On ne touche **surtout pas à la brume**, alors que la rapprocher ferait gagner
-des images/s : c'est elle qui décide à quelle distance on découvre les
-obstacles. Moins de brume = moins de temps pour réagir. Ce serait un réglage de
-**difficulté déguisé en réglage graphique** — et un désavantage en duel.
+| Réglage | Pixels | Écartement | Matière | **Pic d'appels** |
+|---|---|---|---|---|
+| **Auto** | selon l'appareil | → *Moyen* (mobile) / *Maxi* (ordinateur) | | 138 / 148 |
+| **Ultra** | ×3 | ×0,85 | ×1,25 | **160** |
+| **Maxi** | ×2 | ×1 | ×1,05 | 148 |
+| **Moyen** | ×1,5 | ×1,15 | ×0,9 | 138 |
+| **Faible** | ×1,25 | ×1,35 | ×0,72 | 129 |
+| **Fluide** | ×1 | ×1,7 | ×0,5 | **118** |
+
+*Mesuré sur la même course et la même graine : `node tools/mesurer-scene.ts tous`.*
+
+⚠️ **LE LEVIER QUI MARCHE EST L'ÉCARTEMENT, PAS LA MATIÈRE.** Un massif visible
+= deux appels de dessin, et le nombre de massifs dans le champ est inversement
+proportionnel à leur écartement. C'est donc lui qui baisse le pic — de 148 à 118,
+soit **un cinquième du budget de dessin en moins**. Les triangles, eux, ne bougent
+que de **−15 %** entre Ultra et Fluide : le gros du décor (le rideau de fond, les
+tiges ornées) est structurel, et le couper se verrait. Le réglage qui aide un
+téléphone est donc « Fluide », pas « Faible ».
+
+⚠️ **« ULTRA » EST LE SEUL CRAN AU-DESSUS DU PLAFOND DE CONFORT (~150).** Il
+passe à 160 appels : c'est le prix demandé, et il n'a de sens que sur un appareil
+qui tiendrait 60 images à ×2. **« Fluide » est le cran de la sécurité** — c'est
+lui qu'on propose à un téléphone qui saccade, et son nom dit « ça passe » avant
+de dire « c'est moins beau ».
+
+⚠️ **LA DENSITÉ A UN PLANCHER DE 55 TIGES À LA LISIÈRE ET 90 LAMES À LA
+CANOPÉE.** On pourrait, à « Fluide », se passer de lisière : les 24 m du rideau
+suffiraient à une pixélisation grossière. Le vide de 24 à 44 m ne se voit pas
+« moins » en moins de pixels — il se voit moins, c'est tout. `npm run bambous:test`
+garde ces deux planchers.
+
+⚠️ **CHANGER DE CRAN PURGE LE POOL DE DÉCOR.** Un massif est bâti une fois puis
+recyclé sur toute la course : sans la purge, le nouveau réglage ne s'appliquerait
+qu'aux massifs construits plus tard, plusieurs centaines de mètres plus loin, et
+le joueur conclurait que le bouton ne marche pas. Les géométries sont **`dispose()`**
+au passage — sans quoi cinq changements de qualité dans les options laisseraient
+cinq pools vivants, invisible en cinq minutes et fatal après une demi-heure de
+menu. ⚠️ Et si le niveau RÉSOLU n'a pas changé, on ne purge rien : « Auto » garderait
+son décor au prix d'une reconstruction pour rien.
+
+⚠️ **LES ANCIENS RÉGLAGES SONT RAMPÉS, PAS EFFACÉS.** `haut` → `Maxi`, `bas` →
+`Fluide`. Sans cette translation, l'ancien choix disparaîtrait sans mot et le
+joueur retomberait sur « Auto », donc sur « Maxi » — il constaterait que le jeu
+saccade parce qu'on a effacé son réglage sans lui demander.
+
+⚠️ **« AUTO » EST CHOISI UNE FOIS ET NE BOUGE PAS.** Un auto qui ajuste en partie
+oscille : le jeu descend d'un cran, la cadence remonte, il remonte, la cadence
+retombe — et l'image « respire » sans que le joueur sache pourquoi. Auto demande
+donc à l'appareil ce qu'il est (pointeur grossier = mobile ; 4 cœurs ou moins =
+`Faible`), ce qu'on peut faire une fois sans trembler. L'aide sous le sélecteur
+**dit quel cran a été résolu** : sans cela, « Auto » est un réglage dont on ne sait
+rien, et on ne peut pas décider s'il faut monter ou descendre.
+
+⚠️ **L'AIDE EST TIRÉE DE LA TABLE `NIVEAUX`**, comme tous les autres chiffres de
+l'interface. La recopier en dur l'aurait fait mentir au premier réglage modifié.
+
+Elle ne joue que sur ces trois leviers. Le nombre de pixels est plafonné sans
+ombres, et on ne touche **surtout pas à la brume** : c'est elle qui décide à
+quelle distance on découvre les obstacles. Moins de brume = moins de temps pour
+réagir. Ce serait un réglage de **difficulté déguisé en réglage graphique** — et un
+désavantage en duel.
 
 ## ⚔️ Le combat : le 2ᵉ acte
 
@@ -1136,8 +3016,42 @@ les gains (ligne, sillage, sprint, chaîne) sans rien donner à lire.
 ## 🔥 Le sprint final : départager sans refaire la course
 
 Sur les **120 derniers mètres**, marteler l'écran fait accélérer. La zone est
-volontairement **vidée d'obstacles** : sur mobile, on ne peut pas swiper pour
-esquiver ET marteler en même temps.
+volontairement **vidée d'obstacles** : on ne peut pas swiper pour esquiver ET
+marteler en même temps.
+
+### ⚖️ Personne ne se déplace pendant le sprint
+
+Ni changement de ligne, ni saut, ni glissade, ni sort — **au clavier comme au
+pouce**. Seul le martèlement passe.
+
+⚠️ **Ça n'a pas toujours été vrai, et c'était une injustice entre plateformes.**
+Le tactile respectait déjà la règle : `touchend` sortait sans rien faire dès que
+`isSprint()`. Le clavier, lui, n'interceptait QUE la barre d'espace — les
+flèches continuaient de changer de ligne. Un joueur au clavier pouvait donc
+esquiver dans la dernière ligne droite, un joueur au pouce non. Sur une course
+qui se départage au dixième de seconde, l'avantage était décisif, et invisible
+des deux côtés.
+
+⚠️ **Rien n'est perdu au passage**, et c'est ce qui rend la coupure acceptable :
+la piste est **vide** sur ces mètres-là. Mesuré par le banc sur une vraie course
+— 281 obstacles semés, **0 après 1 800 m**. Il n'y a rien à esquiver, donc rien
+à regretter ; seulement une cadence à tenir.
+
+⚠️ La règle vaut aussi pour le **départ canon**, l'autre moment où `isSprint()`
+est vrai : on est sur la grille, on martèle, on ne se déplace pas.
+
+```bash
+npm run sprint:test
+```
+
+Le banc ne vérifie pas seulement que chaque plateforme se tait : il vérifie
+qu'elles se taisent **de la même façon**, geste par geste. Une parité qu'on ne
+mesure pas se réécarte à la première retouche — celle-ci avait tenu des mois.
+
+⚠️ Sa première version exigeait un silence COMPLET côté tactile, et échouait sur
+un comportement correct : pendant le sprint, un doigt qui se pose **est** un coup
+de martèlement, swipe ou pas. Il mesure maintenant l'absence de *déplacement*,
+pas l'absence de réaction.
 
 Le réglage devait tenir deux promesses contradictoires — récompenser le skill,
 sans que le spam ne remplace le pilotage. On l'a donc calibré par simulation
@@ -1600,6 +3514,57 @@ reformulage de leur part.
 Sans les clés Google, **le bouton reste masqué** et le formulaire email suffit :
 un déploiement sans clés propose moins, il ne tombe pas en panne.
 
+### 🩺 Les trois états de l'écran du compte — et le quatrième qu'on ne Voyait pas
+
+Le serveur répond `200` à tout, `/sante` comprise. Un serveur joignable dont la
+base est morte est donc **indistinguable d'un serveur sain** pour tout ce qui
+l'interroge — et l'écran du compte montrait quand même le formulaire email et le
+bouton Google. Le joueur tapait son mot de passe, ça échouait, et **aucun mot ne
+disait pourquoi**.
+
+| état | ce que le joueur voit maintenant |
+|---|---|
+| serveur muet | « Hors ligne » — rien d'autre ne s'affiche |
+| **serveur vif, base morte** | **« Comptes indisponibles »**, avec la cause, et **ni formulaire ni bouton Google** |
+| tout va bien | le formulaire, et Google s'il est configuré |
+
+⚠️ **LE SERVEUR SAVAIT DEPUIS LE DÉBUT.** `/sante` envoyait `saine` **et**
+`raison` ; le client lisait `google` et jetait le reste. L'information existait,
+elle repartait neuf lignes plus bas. C'est le même arbitrage que la boutique : un
+écran qui ne dit pas pourquoi il ne marche pas renvoie à l'essai.
+
+> ⚠️ Et le serveur ne savait pas non plus, dans un cas : **sans `DATABASE_URL`**,
+> le bloc `if (baseDispo())` sautait l'appel à `tenterBase()` — la seule chose qui
+> note la raison. Il répondait `saine: false` sans rien derrière. Maintenant il
+> dit `raison: "DATABASE_URL absente"`, ce qui distingue « installe Postgres » de
+> « le mot de passe a changé » : deux réparations sans rapport.
+
+⚠️ **LA SONDE EST ATTENDUE, PLUS LÂCHÉE EN PASSING.** C'était un
+`void sonderServeur()` — un tir parallèle dont la réponse arrivait après que
+l'écran s'était peint. Le bouton Google restait donc masqué au premier
+affichage sur une machine lente, et l'avertissement « comptes cassés » n'arrivait
+qu'au lancement suivant. `sonderServeur` ne lève jamais, donc l'attendre ne peut
+pas faire échouer la connexion : il rend le résultat certain au moment où l'appelant
+met l'écran à jour.
+
+### L'ordre pour que Google marche
+
+Il est dans **[DEPLOY.md](DEPLOY.md)** ; il tient en quatre lignes, et **leordre
+est obligatoire** :
+
+| # | quoi | pourquoi |
+|---|---|---|
+| 1 | une base Postgres, et `DATABASE_URL` | sans elle, `auth` vaut `null` : **ni Google, ni email** — rien |
+| 2 | `AUTH_SECRET` | le serveur **refuse de démarrer** en déployé sans elle |
+| 3 | `server/.env` (copie de `.env.example`) puis `npm run dev` | les migrations Better Auth se jouent **au démarrage**, à la main ne s'est jamais fait |
+| 4 | `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET`, et l'URI de redirection enregistrée | sans elles, le bouton est masqué — c'est voulu |
+
+> ⚠️ **L'URI de redirection s'enregistre EXACTEMENT** :
+> `http://localhost:2567/api/auth/callback/google` en local. ⚠️ Et `PUBLIC_URL`
+> **vide en local** : y mettre l'adresse de production fait croire au serveur
+> qu'il est déployé, et Google redirige vers la production. Symptôme : *le bouton
+> ne fait rien*.
+
 ### La boutique
 
 Elle ne vend **que des couleurs** — dix teintes traditionnelles, de 500 文 à
@@ -1736,12 +3701,22 @@ insupportable au bout de trente.
 - [x] 🎌 Le menu : écran-titre, choix du guerrier, options (pseudo, qualité), aide
 - [x] 🥷 Le roster en entraînement : Hana, Oni-Maru, Tamae, et le boss Kurokumo
 - [x] 📜 Les 10 parchemins de la fiche, et des rivaux qui les jouent aussi
+- [x] 🎋 La bambouseraie 竹 remise en course, avec sa lisière, ses cinq
+      caractères de massif et ses oiseaux
+- [x] 🎚️ Six crans de qualité, qui pilotent les pixels **et** le décor
 - [ ] 🔊 **Le son** — il n'y en a aucun pour l'instant. À faire avant d'ajouter
       l'option « Son » au menu : un interrupteur qui ne coupe rien serait pire
       que pas d'interrupteur du tout.
 - [ ] 🌍 Mise en ligne publique (Vercel + Railway)
 - [ ] 🎨 Vrais modèles 3D low-poly, sons, décors variés
-- [ ] 👹 Kurokumo jouable (il est déjà dans `roster.ts`, en `pickable: false`)
+- [ ] 👹 Kurokumo jouable — il est `pickable: true`, mais sa fiche dit encore
+      « pas encore jouable » et il n'a pas de passif (roster.ts)
+
+> ⚠️ **Trois cases de cette liste sont périmées, et la liste ment sur elles.**
+> Le son existe (`sfx.ts`, `audio.ts`), la mise en ligne est faite
+> ([DEPLOY.md](DEPLOY.md)), et Kurokumo est `pickable: true`. Les garder
+> cochées ici serait une liste qui ment — c'est-à-dire une liste à laquelle on
+> ne se fie plus. Ce qui reste est en dessous.
 
 ## 📜 L'univers
 
@@ -1761,25 +3736,86 @@ Des décors qui changent, ce sont des repères — « je suis dans les flammes, 
 
 | Part | Biome | Brume | Portée | Décor |
 |---|---|---|---|---|
-| 0–33 % | **Village en flammes** 火 | orange, fumée | 26 → **72** | Masures et braises |
-| 33–66 % | **Pont au clair de lune** 月 | indigo | 30 → 92 | Rambardes, lanternes |
-| 66–100 % | **Flancs du Fuji** 雪 | **gris clair** | 38 → **105** | Rochers neigeux, pins |
+| 0–25 % | **Forêt de bambous** 竹 | vert sombre | 26 → **68** | Touffes, canopée, litière |
+| 25–50 % | **Village en flammes** 火 | orange, fumée | 26 → **72** | Masures et braises |
+| 50–75 % | **Pont au clair de lune** 月 | indigo | 30 → 92 | Rambardes, lanternes |
+| 75–100 % | **Flancs du Fuji** 雪 | **gris clair** | 38 → **105** | Rochers neigeux, pins |
 
-> ⏸️ **La forêt de bambous 竹 est en pause.** Elle ouvrait la course ; elle est
-> retirée de `BIOMES`, mais **pas supprimée** — son code entier vit dans
-> `BIOMES_EN_PAUSE`, et il suffit de la remettre dans la liste pour qu'elle
-> revienne telle quelle.
+⚠️ **`BIOMES[0]` n'est pas une fissure dans le découpage.** Trois choses en
+dépendent, et il ne se déplace pas à la légère : le partage en
+`BIOMES.length` fractions, le **menu** — hors course `distance` vaut `-1`, donc
+l'ambiance retombe sur ce premier biome, et le menu est la bambouseraie — et le
+**créneau 0 de la course sans fin**, que `ordreSlot` force sur lui.
+
+### 🎋 La bambouseraie est revenue, et ce que son retour a coûté
+
+Elle avait été retirée de la course, **pas supprimée** : tout son code vivait dans
+`BIOMES_EN_PAUSE`, ce qui la gardait typée et vérifiée à chaque build. Sept cents
+lignes de texte mort, elles, cesseraient d'être compilées — et l'on retrouverait
+dans six mois un biome « en pause » qu'il faudrait en fait réécrire.
+
+> ⚠️ **Le test qui nommait le village est devenu faux sans que la règle change.**
+> `ordreSlot` renvoie `BIOMES[0]`, et le banc affirmait « on commence TOUJOURS
+> par le village en flammes » en testant `s[0] === 0`. Les deux disaient la même
+> chose tant que le village occupait la première place. Le nom est donc maintenant
+> **tiré de la table** (`BIOMES[0].nom`) : un test qui ment sur ce qu'il mesure
+> est pire que pas de test, car on le lit, on se fie, et on corrige le code
+> alors que c'est le test qui était périmé.
+
+Mesuré avant/après sur la même course de 1 920 m (`mesurer-scene.ts`, deux
+exécutions, la seconde avec `BAMBOUS` remis dans la liste) :
+
+| | 3 biomes | 4 biomes |
+|---|---|---|
+| **pire** meshes visibles | 120 (à 1 192 m) | **148** (à 278 m) |
+| géométries distinctes | 296 | 398 |
+| matériaux distincts | 43 | 48 |
+
+> ⚠️ **Le pic se déplace de 1 192 m à 278 m, et c'est le seul chiffre qui
+> compte.** Le décor le plus lourd n'était plus le pire moment de la course, il
+> en devenait le **premier quart** — 148 appels de dessin d'affilée dès la
+> sortie, là où l'on accélère. Les +28 appels sont la forêt, et ils sont le
+> prix de sa densité (cf. « Ce qui fait qu'une forêt ressemble à une forêt » :
+> chaque massif est soudé, donc charger ne coûte qu'en appels).
 >
-> Elle n'est volontairement **pas mise en commentaire** : sept cents lignes de
-> texte mort cesseraient d'être compilées, ne suivraient plus les changements de
-> l'interface `Biome`, et l'on retrouverait dans six mois un biome « en pause »
-> qu'il faudrait en fait réécrire. Parquée dans un tableau, elle reste typée et
-> vérifiée à chaque build.
+> ⚠️ **148 reste sous la ligne de confort (~150)** que le biome lui-même s'était
+> fixée en portant son `ecartDecor` de 6 à 7 m — mais de peu. Le levier reste
+> celui-là, et il est dans `BAMBOUS.ecartDecor`.
 >
-> `indexBiome` découpe sur `BIOMES.length` : le partage s'est refait tout seul,
-> en tiers au lieu de quarts. Deux conséquences — la course **commence dans les
-> flammes**, et les 🐦 oiseaux ne se font plus entendre (la bambouseraie était
-> le seul biome à porter `ambiance: 'oiseaux'`).
+> Les **géométries** bondissent de 102 : ce sont les massifs soudés, chacun le
+> sien. Les **matériaux**, eux, ne gagnent que 5 — le partage de matière tient,
+> et `MAT_FEUILLE` sert tout le décor sans se dupliquer.
+
+Le régime établi, lui, bouge peu : `npm run endurance` sur 20 km donne **4,3 →
+5,1 µs/image**, soit 0,03 % d'une image à 60 Hz.
+
+> ⚠️ **Le premier palier de l'endurance bondit : 66,8 → 770 µs.** Ce n'est pas
+> une dérive, c'est la bambouseraie qui se construit pour la première fois dans
+> le processus. Et **le jeu ne le paie pas en course** : `track.update(dt, 0, 0)`
+> peuple 85 m de piste à vitesse nulle pendant le décompte, puis
+> `renderer.compileAsync` cuit ces matériaux pendant qu'on est immobile sur la
+> grille. Le banc, lui, ne fait pas passer par le décompte — il mesure donc à nu
+> ce que le jeu, lui, avance pendant l'arrêt.
+
+### 🏠 Les deux rives du pont
+
+Le pont borde sa voie de **maisons sur pilotis** — toit pyramidal rouge, véranda,
+volets bleus. Le toit vif porte seul la lecture : c'est le biome le plus froid et
+le plus sombre, une maison de bois brun s'y noierait.
+
+**Les deux bords n'ont pas la même échelle** — petites à gauche (faîte 3,5 à
+4,8 m), grandes à droite (5,7 à 7,9 m). Deux rives identiques se lisent comme un
+couloir tapissé ; en cassant la symétrie, on donne une **orientation** au
+paysage.
+
+> 🐛 **Le pool de décors donnait la priorité à la gauche.** Il n'était indexé que
+> par biome, les deux bords y puisaient, et la boucle d'apparition demande
+> toujours la gauche en premier (`for (const cote of [-1, 1])`) — `find` rendant
+> le premier libre, un massif remarquable partait systématiquement du même côté.
+> *Symptôme observé en jeu : des maisons à gauche, jamais à droite.*
+>
+> Le pool est désormais indexé par biome **et par côté**. Mesuré après
+> correction : **6,8 % à gauche, 7,0 % à droite** — l'écart a disparu.
 
 Trois réglages portent tout le sens :
 
@@ -1880,10 +3916,158 @@ l'identique, tout ce qui dépassait sa portée s'y confondait : plus de ligne
 d'horizon, plus de différence entre le ciel et la forêt lointaine.
 
 ⚠️ **La piste possède la brume, le fond et les sols**, pas `main.ts` — seule
-elle sait où l'on se trouve sur la course. Hors course, `distance` vaut `-1` :
+elle sait où on se trouve sur la course. Hors course, `distance` vaut `-1` :
 le menu est explicitement la forêt de bambous. Sans ça, la brume gardait la
 couleur du dernier endroit traversé, et finir sur le Fuji laissait un menu tout
 blanc.
+
+## 🎋 Faire croire à une GRANDE forêt
+
+Une forêt de bambous depuis la première image, et elle ne l'était pas. Deux
+mesures, deux causes — et ni l'une ni l'autre n'avaitTrait à la densité, qui
+était déjà juste et déjà comptée en tiges par m².
+
+| | avant | après |
+|---|---|---|
+| portée du décor | 24 m | **44 m** |
+| hauteurs de massif | 7–24 m | **8–30 m** |
+| silhouettes distinctes | 1 | **9** (sur 24 massifs) |
+| pire meshes visibles | 148 | **148** |
+| µs/image à 20 km | 5,1 | **4,2** |
+
+Le pic d'appels de dessin n'a pas bougé d'une unité : c'est le but. La lisière
+aurait pu être un troisième maillage, et ce serait +1 appel **par massif**, soit
+une vingtaine au pic. Elle est donc soudée dans le solide existant — gratuite en
+appels, payée en triangles seulement. Le réglage de qualité s'appuie dessus :
+comme la lisière ne coûte aucun appel, **écarter les massifs** est le seul levier
+qui baisse vraiment le pic (148 → 118 à « Fluide », soit un cinquième du budget
+de dessin en moins).
+
+### La lisière, qui est le vrai mot
+
+Le rideau de tiges s'arrêtait à 24 m. Au-delà : le sol nu, puis la brume. À
+28 m/s, en regardant droit devant, **cet arrêt se voyait** — et un arrêt qui se
+voit n'est pas un lointain, c'est un bord. On ne se figurait pas une forêt, on
+se figurait un bosquet entouré de vide.
+
+Le remède n'est pas d'allonger le décor, c'est de **combler l'intervalle** entre
+le rideau et la brume. Où s'arrête se mesure, il ne se devine pas :
+
+| distance | part de brume (`near = 26`, `far = 68`) | ce qu'on lit |
+|---|---|---|
+| 24 m | 0 % | les tiges, toutes nettes — et le vide juste après |
+| **44 m** | **43 %** | une silhouette nette : c'est là qu'il faut du bois |
+| 60 m | 81 % | à peine plus qu'une ombre |
+
+⚠️ **Elle est semée ENRACINÉE (√).** Un tirage uniforme sur la distance
+entassait tout contre le rideau et laissait le même trou dix mètres plus loin —
+c'est exactement le défaut que les touffes avaient déjà donné.
+
+⚠️ **Elle va dans la soudure du solide, pas dans un troisième maillage.** La
+tentation était évidente : un plan « lointain lointain » et son matériau. C'est
+précisément ce qu'il ne fallait pas — la forêt est à **148 appels de dessin
+visibles, à deux doigts du plafond de confort (~150)**, et un maillage de plus
+par massif c'est une vingtaine d'appels au pic. La lisière est donc **gratuite
+en appels de dessin** et ne paie que ses triangles : 8 par tige, dans un budget
+qui, lui, a de la marge.
+
+### Cinq caractères, et pas cinq programmes
+
+Une course croise environ **140 massifs** (2 bords × 480 m ÷ 7 m). Ils
+sortaient tous du même moule, donc l'œil lisait un motif répété — et une forêt
+sans variété se lit comme un décor **petit**. La densité ne se voit pas de loin ;
+la **silhouette**, si.
+
+| Caractère | Hauteur | Ce qu'il dit |
+|---|---|---|
+| **Futaie** | 12–19 m | les grands chaumes droits — l'image attendue, donc jamais le cas par défaut |
+| **Fourré** | 5–9 m | bas et dru : il ferme le regard, et fait regretter la clairière |
+| **Clairière** | 8–13 m | le plus important du jeu, et le moins rempli |
+| **Jeunesse** | 3–6 m | un repeuplement de pousses |
+| **Sec** | 9–14 m | un peuplement de vieux chaumes, presque tous morts |
+
+⚠️ **Une clairière n'est pas un massif moins dense, c'est un massif DÉVASTÉ.**
+Baisser le compte partout ne donne qu'une forêt maigre — et une forêt maigre
+reste une forêt, seulement triste. Ce qui manque, c'est un trou qui a un **bord** :
+la bande proche s'ouvre et le rideau lointain reste debout derrière. L'œil lit
+alors une clairière *et* une profondeur derrière elle.
+
+⚠️ **Les cinq sont des NOMBRES, pas des comportements.** Ils ne font que
+pondérer des tirages déjà faits. Aucun n'ajoute un maillage — c'est ce qui
+permet d'en tirer cinq sans payer.
+
+⚠️ **Le feuillage ne descend jamais sous 3,4 m.** Le personnage « jeunesse » fait
+des tiges de 3 m, dont le feuillage partait à 68 % : **2 m de haut**, à 5,6 m du
+centre. Un plan vert de cette taille se lit comme un élément de *jeu*, alors que
+c'est de la végétation pas là où l'on court — et on ne réapprend pas à faire la
+différence en courant. Le plancher est donc une constante du décor, pas une règle
+du personnage.
+
+### 🐦 Des oiseaux qui volent
+
+Le son existait déjà : la bambouseraie est le seul biome à porter `ambiance:
+'oiseaux'`. On entendait donc des chants dans un ciel parfaitement vide.
+
+**La règle qui décide de tout : un vol n'apparaît que là où on l'entend.**
+`majOiseaux` reçoit la même information que `oiseauxAmbiance` — le biome
+porte-t-il `oiseaux` — donc l'image et le bruit ne peuvent pas se contredire.
+Ajouter `oiseaux` à un autre biome lui donnerait des oiseaux sans écrire une
+ligne de plus.
+
+⚠️ **Hors course, le décor EST la bambouseraie** — donc des oiseaux traversent
+le ciel derrière le titre, et c'est voulu : un décor qui se fige au moment où
+l'on quitte la course se lit comme un arrêt de la machine. C'est aussi ce que le
+son fait déjà. *(À noter : le son, lui, reste coupé hors course. Les deux
+choix sont défendables ; ils sont séparés parce que l'oreille est moins
+têtue que l'œil.)*
+
+⚠️ **Une volée = UN maillage, et les sommets sont réécrits à la main.** Un
+oiseau en `Group` pour animer ses ailes coûterait deux appels de dessin pièce :
+six oiseaux, deux volées, **vingt-quatre appels posés dans le ciel**. À la
+place : six sommets par oiseau, deux triangles, et l'aile qui bat est un `y`
+qu'on recalcule — 36 écritures par volée et par image.
+
+Le prix de ce choix est réel et il est écrit dans le module : les oiseaux d'une
+même volée sont dessinés dans un ordre fixe. À 30 m dans une brume de forêt,
+cela ne se voit pas.
+
+Les deux oublis que three.js ne signale pas, tous deux dans `oiseaux.ts` :
+`DynamicDrawUsage` sans quoi la carte graphique relit des sommets en cache, et
+`frustumCulled = false` sans quoi la sphère d'encombrement — jamais recalculée
+puisqu'on réécrit les positions — déclare la volée hors champ. Le second ne se
+voit qu'après une minute de jeu.
+
+### 🐛 Un bug que personne n'avait vu
+
+Le banc a mesuré `x le plus proche : −2,25 m` en coordonnées locales du massif,
+soit **3,35 m du centre de la piste — 35 cm en dedans de la paroi** (3,70 m).
+
+La cause : les touffes sont semées sur une bande à partir de `x = 0`, et **une
+tige peut tomber `r` mètres avant le centre de sa touffe** — jusqu'à 1,3 m. La
+forêt n'était donc pas à 5,6 m du centre comme le suppose `spawnDecor`, mais à
+5,6 − 2,25.
+
+C'est la règle absolue du jeu qui était violée — *rien ne masque jamais un
+obstacle* — **depuis que les bambous poussaient en touffes**. Et ça ne se voyait
+pas : un maillage ne se plaint pas d'être deux centimètres trop près. `semeTouffes`
+prend maintenant un `x0`, et les centres commencent au-delà du plus grand rayon.
+
+| | avant | après |
+|---|---|---|
+| tige la plus proche | 3,35 m du centre | **4,92 m** |
+| marge après le mur | **−0,35 m** | **+1,22 m** |
+
+```bash
+npm run bambous:test
+```
+
+Le banc vérifie la portée (le vide est-il comblé jusqu'à la brume ?), le
+dégagement, la variété des silhouettes, le **nombre de maillages** (deux, plus
+jamais trois — c'est le seul garde-fou contre le plafond d'appels de dessin) et
+les oiseaux (une volée se forme-t-elle, les ailes battent-elles, les coordonnées
+restent-elles finies ?).
+
+
 
 ## 🚃 Les plateformes : sauter pour ALLER quelque part
 

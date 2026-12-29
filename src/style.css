@@ -860,27 +860,141 @@ body {
   to   { opacity: 1; transform: none; }
 }
 
-/* ————— Le survol des boutons —————
-   ⚠️ Sous `hover: hover` UNIQUEMENT. Sur un écran tactile, `:hover` reste collé
-   après le tap : le bouton qu'on vient de toucher garderait son engrenage en
-   rotation jusqu'au tap suivant. Ce n'est pas un détail cosmétique — c'est ce
-   qui distingue un effet de survol d'un effet qui ne s'éteint plus. */
+/* ————————————————————————————————————————————————————————————
+   🎬 LES BOUTONS RÉPONDENT
+   ————————————————————————————————————————————————————————————
+   Deux registres, et ils ne parlent pas au même joueur.
+
+   LE PRESSAGE vaut PARTOUT, doigt compris. C'est le seul retour dont dispose
+   un téléphone — pas de survol, pas de curseur — et jusqu'ici il n'en avait
+   aucun qui DURE : `scale(0.97)` sans transition, c'est un saut, pas un geste.
+
+   LE SURVOL, lui, reste sous `hover: hover` + `pointer: fine`. Sur un écran
+   tactile `:hover` reste COLLÉ après le tap : le bouton qu'on vient de toucher
+   garderait son engrenage en rotation jusqu'au tap suivant. Ce n'est pas un
+   détail cosmétique — c'est ce qui distingue un effet de survol d'un effet qui
+   ne s'éteint plus.
+   ———————————————————————————————————————————————————————————— */
+
+/*
+ * ⚠️ L'ICÔNE VIT DANS SON PROPRE <span>, et il le faut.
+ *
+ * Un nœud de texte ne se transforme pas : dans « ⚡ PARTIE RAPIDE » d'un seul
+ * bloc, c'est l'étiquette ENTIÈRE qui partirait avec l'éclair. Le `.ic` sépare
+ * le pictogramme du mot — l'un fait le geste, l'autre reste lisible.
+ *
+ * `inline-block` parce qu'un <span> en ligne IGNORE `transform`. Sur les
+ * boutons en flex (`.ghost`, les tuiles), le conteneur écrase la valeur en
+ * `block` et ça marche pareil.
+ */
+.ic {
+  display: inline-block;
+}
+
+/* ——— Le pressage, pour tous les pointeurs ——— */
+/*
+ * Descente SÈCHE (0,07 s), remontée qui REBONDIT (0,22 s, courbe qui dépasse).
+ * C'est l'asymétrie qui donne la matière : deux durées égales font un bouton
+ * en caoutchouc, une descente lente fait un bouton qui traîne.
+ *
+ * ⚠️ La règle est ICI, avant `#overlay button`, et c'est voulu : elle ne
+ * déclare que `transition`, que la règle de base ne touche pas. Rien ne se
+ * dispute, et les variantes plus bas (vert, peint, fantôme) gardent la main
+ * sur tout le reste.
+ */
+#overlay button,
+.pausebox button,
+.hudbtn {
+  transition:
+    transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.18s ease,
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+/* Enfoncé, on ne rebondit pas : on répond tout de suite. */
+#overlay button:active,
+.pausebox button:active,
+.hudbtn:active {
+  transition-duration: 0.07s;
+}
+
+/* ————— Le survol —————
+   ⚠️ Sous `hover: hover` UNIQUEMENT — voir l'avertissement en tête de section. */
 @media (hover: hover) and (pointer: fine) {
-  #overlay button.anime {
-    transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
-  }
-  #overlay button.anime:hover {
+  /*
+   * Tout ce qui répond se SOULÈVE. Deux pixels, pas plus : c'est assez pour
+   * qu'un bouton se détache, trop peu pour qu'il saute.
+   */
+  #overlay button:hover,
+  .pausebox button:hover {
     transform: translateY(-2px);
   }
-  #overlay button.anime:active {
-    transform: translateY(0);
+  /*
+   * ⚠️ Un bouton MORT ne bouge pas. `:disabled:hover` (un id, deux
+   * pseudo-classes) passe devant `:hover` seul — c'est la spécificité qui
+   * tranche, pas l'ordre, donc la règle tient où qu'on la déplace.
+   *
+   * Un « En cours de dev… » qui se soulève promet qu'il répond, et l'on tape
+   * dessus trois fois avant de comprendre. Tout le travail du liséré tireté
+   * serait défait par deux pixels.
+   */
+  #overlay button:disabled:hover {
+    transform: none;
   }
-  .anime .ic {
-    display: inline-block; /* un <span> en ligne ignore transform */
+  /*
+   * Le PLEIN se décolle : son ombre se creuse. Il ne change pas de couleur —
+   * un bouton d'action qui change de teinte au survol se lit comme un
+   * changement d'ÉTAT, et il n'en a pas.
+   */
+  #overlay button:hover {
+    box-shadow: 0 10px 26px rgba(226, 75, 58, 0.45);
+  }
+  #overlay button.vert:hover {
+    box-shadow: 0 10px 26px rgba(63, 166, 115, 0.45);
+  }
+  /*
+   * Le DISCRET n'a pas d'ombre à creuser : c'est sa bordure qui s'allume, dans
+   * l'or de l'estampe.
+   *
+   * ⚠️ Rien à faire pour éteindre l'ombre du plein sur ceux-là : `.ghost` et
+   * `.secondary` posent `box-shadow: none` plus bas dans le fichier, à égalité
+   * de spécificité avec le survol ci-dessus — l'ordre du fichier leur donne le
+   * dernier mot. C'est exactement la superposition qu'on veut.
+   */
+  #overlay button.ghost:hover,
+  #overlay button.secondary:hover,
+  .pausebox button.secondary:hover {
+    border-color: #d6ac5a;
+    background: rgba(214, 172, 90, 0.12);
+  }
+  /*
+   * ⚠️ LES ONGLETS NE SE SOULÈVENT PAS. Ils vivent dans une rainure (`.seg` a
+   * son propre fond et son propre liséré) : un onglet qui sort de sa rainure
+   * ne se lit pas comme un bouton qui répond, mais comme un bouton décollé.
+   * Ils s'ÉCLAIRENT à la place.
+   */
+  #overlay .seg button:hover,
+  #overlay .seg-cat button:hover {
+    transform: none;
+    background: rgba(214, 172, 90, 0.12);
+    color: #f0e8d8;
+  }
+  /* ‹ Le retour part vers l'arrière : la direction dit la fonction. */
+  #overlay button.back:hover {
+    transform: translateX(-3px);
+    border-color: #d6ac5a;
+  }
+
+  /* ——— Les gestes des icônes ———
+     Une icône qui bouge dit ce que fait le bouton avant qu'on ait lu le mot. */
+  #overlay button .ic,
+  .pausebox button .ic,
+  .modes .em,
+  #btnRoster .chev {
     transition: transform 0.25s ease;
   }
 
-  /* ⚙️ L'engrenage TOURNE — un engrenage, ça tourne : le geste dit la fonction */
+  /* ⚙️ L'engrenage TOURNE — un engrenage, ça tourne */
   #btnOptions:hover .ic {
     animation: rouage 1.6s linear infinite;
   }
@@ -904,12 +1018,76 @@ body {
     60% { transform: rotate(9deg); }
   }
 
-  /* ❓ La question qui insiste */
-  #btnHelp:hover .ic { animation: interroge 0.85s ease-in-out infinite; }
+  /* ❓ La question qui insiste — au titre comme au-dessus des tuiles */
+  #btnHelp:hover .ic,
+  #btnAideModes:hover .ic { animation: interroge 0.85s ease-in-out infinite; }
   @keyframes interroge {
     25% { transform: rotate(-14deg) scale(1.12); }
     75% { transform: rotate(14deg) scale(1.12); }
   }
+
+  /* 🎓 La toque qu'on incline : le tuto invite, il n'insiste pas. (Le TUTO de
+     Jouer, lui, n'a plus d'émoji : il s'anime au repos, cf. `.tutobtn`.) */
+  #btnNouveauOui:hover .ic { animation: salut 1.2s ease-in-out infinite; }
+
+  /* 📜 Le rouleau se déroule */
+  #btnLobbyHelp:hover .ic { animation: deroule 1.1s ease-in-out infinite; }
+  @keyframes deroule {
+    50% { transform: scaleY(1.24); }
+  }
+
+  /* 🥷 Le guerrier passe la tête hors du vestiaire */
+  #btnRoster:hover .chev,
+  #btnLobbyRoster:hover .ic { animation: guette 0.95s ease-in-out infinite; }
+  @keyframes guette {
+    40% { transform: translateY(-3px) rotate(-9deg) scale(1.1); }
+  }
+
+  /* ⚔️ Les deux lames se croisent */
+  #btnVSE:hover .em { animation: croise 0.6s ease-in-out infinite; }
+  @keyframes croise {
+    30% { transform: rotate(-16deg) scale(1.12); }
+    65% { transform: rotate(16deg) scale(1.12); }
+  }
+
+  /* ♾️ La boucle tourne LENTEMENT : c'est « sans fin » qu'elle dit, pas
+       « dépêche-toi ». Trois secondes le tour, contre 1,6 pour l'engrenage. */
+  #btnInfini:hover .em { animation: rouage 3s linear infinite; }
+
+  /* 🏋️ La fonte qu'on soulève — le même geste que la coupe, parce que c'est
+       le même mouvement dans la vraie vie */
+  #btnSolo:hover .em { animation: souleve 0.75s ease-in-out infinite; }
+
+  /* ⚡ L'éclair FRAPPE : bref, franc, puis plus rien jusqu'au suivant. Une
+       pulsation régulière ferait un logo qui respire ; ici c'est un coup. */
+  #btnQuick:hover .ic { animation: eclair 0.9s ease-out infinite; }
+  @keyframes eclair {
+    0%, 30%, 100% { transform: none; }
+    8%  { transform: scale(1.38) rotate(-10deg); }
+    18% { transform: scale(1.08) rotate(4deg); }
+  }
+
+  /* 🏮 La lanterne se balance au vent */
+  #btnCreate:hover .ic { animation: balance 1.6s ease-in-out infinite; }
+  @keyframes balance {
+    25% { transform: rotate(9deg); }
+    75% { transform: rotate(-9deg); }
+  }
+
+  /* ⛩️ On PASSE le torii : il grandit, comme quand on s'en approche */
+  #btnGo:hover .ic,
+  #btnStart:hover .ic { transform: scale(1.22) translateY(-1px); }
+
+  /* 🔄 ↻ Ce qui recommence, tourne */
+  #btnReplay:hover .ic,
+  #btnRefresh:hover .ic { animation: rouage 1.1s linear infinite; }
+
+  /* ➤ Le message part */
+  #btnChatSend:hover .ic { transform: translateX(5px); }
+
+  /* ▶ ✕ Le voile de pause : reprendre pousse, quitter se referme */
+  #btnReprendre:hover .ic { transform: translateX(4px) scale(1.15); }
+  #btnQuitterPartie:hover .ic { transform: rotate(90deg) scale(1.1); }
 }
 
 /* Qui préfère le calme n'a pas à subir tout ça : on coupe l'intro ET les
@@ -926,14 +1104,43 @@ body {
   .joue #sceau,
   .joue ~ .tagline,
   .joue ~ .stack,
-  .joue ~ .row,
-  .anime .ic,
-  #btnOptions:hover .ic,
-  #btnScores:hover .ic,
-  #btnCompte:hover .ic,
-  #btnHelp:hover .ic {
+  .joue ~ .row {
     animation: none;
     transition: none;
+  }
+  /*
+   * ⚠️ ICI ON RATISSE LARGE, ET C'EST VOULU.
+   *
+   * Cette liste nommait les cinq boutons du titre, un par un. Ils sont
+   * maintenant une vingtaine à porter un geste : une liste nominative se
+   * serait désynchronisée au premier bouton ajouté, et PERSONNE ne s'en
+   * serait aperçu — un défaut d'accessibilité ne se voit pas sur l'écran de
+   * celui qui l'écrit.
+   *
+   * ⚠️ Le PRESSAGE reste : `transform` n'est pas coupé. Un bouton doit
+   * répondre au doigt, même ici — il répond simplement d'un coup, sans
+   * rebond ni fondu. On coupe le MOUVEMENT décoratif, pas le retour.
+   */
+  #overlay button,
+  #overlay button *,
+  .pausebox button,
+  .pausebox button *,
+  .hudbtn {
+    animation: none !important;
+    transition: none !important;
+  }
+  /* L'entrée de l'accueil : ce ne sont pas des boutons, la règle du dessus
+     ne les attrape donc pas. */
+  #scr-accueil > * {
+    animation: none;
+  }
+  /* 🎓 Le reflet du TUTO vit dans `::after` : un pseudo-élément, que
+     `#overlay button *` n'attrape pas. Sa lueur, elle, est déjà coupée.
+     🌊 Même chose pour l'eau de la course VS.E. */
+  #overlay button.tutobtn::after,
+  #overlay #btnVSE.dessine::before,
+  #overlay #btnInfini.dessine::before {
+    display: none;
   }
   .joue #encre g { transform: scale(1); }
   .joue #coulures g { transform: scaleY(1); }
@@ -960,6 +1167,40 @@ body {
   letter-spacing: 0.35em;
   margin-right: -0.35em; /* compense la dernière lettre */
 }
+
+/* ——— 👋 L'accueil : « première fois ? » ——— */
+.accueil-question {
+  margin-top: 8px;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+/* Centré ici : c'est une phrase qu'on lit d'un bloc, pas une notice. */
+#scr-accueil .lead {
+  max-width: 34ch;
+  text-align: center;
+}
+.accueil-note {
+  font-size: 0.72rem;
+  color: #9aa4c0;
+}
+/*
+ * 🎬 L'accueil entre de haut en bas : le nom, la question, puis les réponses.
+ * On ne propose pas de répondre avant d'avoir posé la question.
+ *
+ * ⚠️ `backwards`, pour les mêmes raisons que les tuiles de Jouer : en
+ * `forwards`, l'animation garderait la main sur `transform` et les boutons
+ * ne se soulèveraient plus au survol ; et sans `opacity: 0` posé sur les
+ * éléments eux-mêmes, rien ne reste invisible quand le mouvement est coupé.
+ */
+#scr-accueil > * {
+  animation: monteDoux 0.5s ease-out backwards;
+}
+#scr-accueil > :nth-child(2) { animation-delay: 0.08s; }
+#scr-accueil > :nth-child(3) { animation-delay: 0.22s; }
+#scr-accueil > :nth-child(4) { animation-delay: 0.3s; }
+#scr-accueil > :nth-child(5) { animation-delay: 0.42s; }
+#scr-accueil > :nth-child(6) { animation-delay: 0.55s; }
 .tagline {
   font-family: "Yu Mincho", "Hiragino Mincho ProN", serif;
   font-style: italic;
@@ -1012,7 +1253,15 @@ body {
 }
 
 /* ——— Les boutons ——— */
-#overlay button {
+/*
+ * ⚠️ Le VOILE DE PAUSE partage ces styles, alors qu'il vit hors de `#overlay`.
+ *
+ * Sans lui dans ce sélecteur, ses deux boutons s'affichaient NUS — rectangles
+ * blancs du navigateur au milieu d'un jeu sombre. Vu à l'écran. Les styles de
+ * bouton ne sont pas une affaire d'écran de menu, mais d'interface entière.
+ */
+#overlay button,
+.pausebox button {
   font-family: inherit;
   font-size: 1.05rem;
   font-weight: 700;
@@ -1025,18 +1274,185 @@ body {
   cursor: pointer;
   box-shadow: 0 6px 22px rgba(226, 75, 58, 0.35);
 }
-#overlay button:active {
+#overlay button:active,
+.pausebox button:active {
   transform: scale(0.97);
 }
-#overlay button:focus-visible {
+#overlay button:focus-visible,
+.pausebox button:focus-visible {
   outline: 2px solid #d6ac5a;
   outline-offset: 3px;
 }
-#overlay button.secondary {
+#overlay button.secondary,
+.pausebox button.secondary {
   background: transparent;
   border: 2px solid #3d4560;
   box-shadow: none;
   color: #f0e8d8;
+}
+/*
+ * ♾️ Le jade de la course sans fin — le même bouton plein que « Partie
+ * rapide », dans une autre couleur.
+ *
+ * Un vert de bambou plutôt qu'un vert vif : il tient dans la palette de
+ * l'estampe (vermillon, or, encre) au lieu de la trouer. Et il se distingue
+ * du #2f6050 du bouton « prêt », plus sombre, qui dit un ÉTAT et non une
+ * action.
+ */
+#overlay button.vert {
+  background: #3fa673;
+  box-shadow: 0 6px 22px rgba(63, 166, 115, 0.35);
+}
+
+/*
+ * ————— 🎴 LES TUILES DE MODES —————
+ *
+ * Trois en haut, deux en bas. Une grille de SIX colonnes plutôt que de trois :
+ * une tuile ordinaire en occupe deux (donc trois par rangée), une tuile `large`
+ * en occupe trois (donc deux par rangée). Deux rangées de largeurs différentes
+ * sans une seule règle conditionnelle — six est le plus petit nombre divisible
+ * par 2 et par 3, et c'est tout le truc.
+ *
+ * ⚠️ Elles ne rétrécissent pas sous 96 px : sur un téléphone étroit, trois
+ * colonnes laissent ~120 px chacune et « Course Infinity » passe à la ligne.
+ * Sans plancher, la tuile suivrait le texte et les trois n'auraient plus la
+ * même hauteur — une rangée en dents de scie se lit comme un défaut.
+ */
+.modes {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+}
+.modes > * {
+  grid-column: span 2;
+  min-height: 96px;
+}
+.modes > .large {
+  grid-column: span 3;
+  min-height: 68px;
+}
+/*
+ * 🎬 LES TUILES ARRIVENT, l'une après l'autre.
+ *
+ * Aucun JavaScript : `.screen.hidden` est en `display: none`, donc l'animation
+ * REPART à chaque ouverture de l'écran. C'est le même geste que l'écran-titre
+ * (`monteDoux`) — Jouer est l'écran où l'on CHOISIT, il mérite la même entrée
+ * que celui où l'on arrive.
+ *
+ * ⚠️ `backwards` et surtout PAS `forwards`, pour deux raisons :
+ *
+ * 1. Une animation en `forwards` garde la main sur `transform` APRÈS la fin.
+ *    Elle écraserait le `translateY(-2px)` du survol : les tuiles seraient les
+ *    seuls boutons de l'interface à ne pas se soulever, et on chercherait
+ *    longtemps pourquoi.
+ * 2. Sans `forwards`, on n'a pas besoin de poser `opacity: 0` sur la tuile
+ *    elle-même — donc quand `prefers-reduced-motion` coupe l'animation, elles
+ *    ne restent pas INVISIBLES. Une tuile transparente n'est pas une tuile
+ *    calme, c'est un écran vide.
+ */
+.modes > * {
+  animation: monteDoux 0.34s ease-out backwards;
+}
+.modes > *:nth-child(2) { animation-delay: 0.05s; }
+.modes > *:nth-child(3) { animation-delay: 0.1s; }
+.modes > *:nth-child(4) { animation-delay: 0.15s; }
+.modes > *:nth-child(5) { animation-delay: 0.2s; }
+
+/* Une tuile empile son emblème, son nom et ce qu’elle promet. */
+#overlay button.mode {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 10px 6px;
+  letter-spacing: 0.02em;
+}
+#overlay button.mode .em {
+  font-size: 1.45rem;
+  line-height: 1;
+}
+#overlay button.mode b {
+  font-size: 0.84rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+/*
+ * La promesse, en petit. Elle n’est pas décorative : « Course VS.E » ne dit
+ * rien à qui arrive, et un sigle qu’il faut deviner fait hésiter devant le
+ * bouton — c’est là qu’on repart au menu au lieu de lancer une course.
+ */
+#overlay button.mode small {
+  font-size: 0.62rem;
+  font-weight: 600;
+  line-height: 1.2;
+  opacity: 0.75;
+}
+/*
+ * ————— 🖼️ LES BOUTONS PEINTS —————
+ *
+ * La classe n'est posée par menu.ts qu'une fois l'image CHARGÉE. Tant qu'elle
+ * ne l'est pas, rien de ce qui suit ne s'applique et le bouton garde son
+ * apparence ordinaire — texte compris.
+ *
+ * `font-size: 0` fait céder la place au dessin, qui porte déjà le mot. Le nom
+ * du bouton n'est pas perdu pour autant : il vit dans `aria-label`, posé sur
+ * chacun des quatre.
+ *
+ * ⚠️ `contain` et non `cover` : ces dessins ont des proportions très
+ * différentes des boutons (2,68 pour la bannière du Compte, 1,28 pour la
+ * pause). Un `cover` rognerait — et ce qui se trouve sur les bords, ce sont
+ * justement les coups de pinceau qui font le cadre.
+ *
+ * ⚠️ `!important`, et ce n'est pas de la paresse.
+ *
+ * « Peint » et « fantôme » ont la MÊME spécificité (`#overlay button.ghost`
+ * contre `#overlay button.peint`), donc c'est l'ordre du fichier qui tranche —
+ * et `.ghost` est plus bas. Mesuré : le bouton Compte gardait son fond gris et
+ * son texte, image chargée ou pas. Le déplacer plus bas marcherait aujourd’hui
+ * et casserait à la première variante ajoutée en dessous.
+ *
+ * Or la règle n'est pas « peint arrive après », c'est « peint REMPLACE toute
+ * autre peau ». Un bouton à moitié peint — dessin plus fond gris plus texte
+ * par-dessus — est pire que pas peint du tout.
+ */
+#overlay button.peint,
+.hudbtn.peint {
+  background: var(--art) center / contain no-repeat !important;
+  border: none !important;
+  box-shadow: none !important;
+  font-size: 0 !important;
+  padding: 0 !important;
+}
+/*
+ * ⚠️ Et l'on cache les ENFANTS, pas seulement le texte du bouton.
+ *
+ * `font-size: 0` ne descend pas jusqu'à eux : les tuiles de modes donnent une
+ * taille ABSOLUE à leur `<b>` et à leur `<small>` (0,84 et 0,62 rem), qui
+ * ignorent donc le zéro du parent. Vu à l'écran : « Course Infinity / Jusqu'aux
+ * flammes » restait écrit PAR-DESSUS le dessin, qui porte déjà 無限.
+ */
+#overlay button.peint > * {
+  display: none !important;
+}
+
+/* ⏸ La pause garde sa taille de pastille — elle vit sur le HUD, pas au menu. */
+.hudbtn.peint {
+  width: 42px;
+}
+
+/* 🚧 Le mode à venir : présent, lisible, et clairement pas cliquable. */
+#overlay button.mode:disabled {
+  background: rgba(61, 69, 96, 0.3);
+  border: 1px dashed #3d4560;
+  box-shadow: none;
+  color: #9aa4c0;
+  cursor: default;
+}
+#overlay button.mode:disabled:active {
+  transform: none; /* un bouton mort ne doit pas répondre au doigt */
 }
 /* Discret : réglages, choix du guerrier, retour */
 #overlay button.ghost {
@@ -1084,6 +1500,388 @@ body {
   border: 1px solid #3d4560;
   box-shadow: none;
   color: #f0e8d8;
+}
+
+/* ═══════════════ 🖌️ LES DESSINS DU MENU ═══════════════ */
+/*
+ * Les boutons de « Jouer » et l'écran des salons sont des DESSINS faits à la
+ * main, détourés de leur papier (cf. public/ui/LISEZ-MOI.md).
+ *
+ * ⚠️ ILS VIVENT DANS `src/ui/`, PAS DANS `public/`, et c'est la réponse au
+ * piège qu'on a payé sur le bouton pause. Une image de `public/` n'est pas
+ * touchée par Vite : son adresse reste littérale, et une adresse RELATIVE
+ * écrite ici se résoudrait en production contre `/assets/`, où la feuille de
+ * style est empaquetée — donc un 404. Sous `src/`, Vite réécrit chaque `url()`
+ * (empreinte comprise) et REFUSE DE COMPILER si le fichier manque. Le défaut
+ * ne peut plus arriver jusqu'au joueur.
+ *
+ * ⚠️ Et jamais d'adresse rangée dans une variable CSS : c'est exactement ce
+ * qui avait caché le problème la première fois. Chaque dessin est cité en clair
+ * dans sa règle.
+ */
+#overlay button.dessine {
+  background-color: transparent !important;
+  background-repeat: no-repeat !important;
+  background-position: center !important;
+  /* `100% 100%` et non `contain` : la boîte a EXACTEMENT les proportions du
+     dessin (voir les `aspect-ratio` plus bas), donc rien ne se déforme — et
+     l'on ne laisse pas de marge vide autour. */
+  background-size: 100% 100% !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  color: #f4eedf;
+}
+#overlay #btnVSE.dessine { background-image: url(./ui/vse.webp); }
+#overlay #btnInfini.dessine { background-image: url(./ui/infini.webp); }
+#overlay #btnDev.dessine { background-image: url(./ui/dev.webp); }
+#overlay #btnSolo.dessine { background-image: url(./ui/entrainement.webp); }
+#overlay #btnRoster.dessine { background-image: url(./ui/roster.webp); }
+
+/* Chaque tuile prend les proportions de son dessin. Le plancher de 96 px des
+   tuiles ordinaires n'a plus lieu d'être : c'est le rapport qui commande. */
+.modes > .mode.dessine {
+  aspect-ratio: 306 / 370;
+  min-height: 0;
+}
+.modes > .large.dessine {
+  aspect-ratio: 516 / 156;
+  min-height: 0;
+}
+/* 🚧 Le mode à venir garde ses couleurs : son dessin DIT déjà qu'il n'est pas
+   prêt (panneau, rubalise, « En cours de développement »). Le griser par-dessus
+   reviendrait à le dire deux fois, et plus mal. */
+#overlay button.mode.dessine:disabled {
+  opacity: 1;
+  border: none !important;
+}
+
+/* ⚔️ Le nom de la course VS.E, posé en bas de sa scène. */
+#overlay #btnVSE.dessine {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 0 7% !important;
+  position: relative;
+  overflow: hidden; /* la lueur de l'eau ne déborde pas du cadre */
+}
+#overlay #btnVSE .nom {
+  font-size: 0.74rem;
+  line-height: 1.1;
+  /* Au-dessus de la lueur, sinon elle lui passe dessus. */
+  position: relative;
+  z-index: 1;
+}
+
+/*
+ * ————— 🌊 L'EAU DE LA COURSE VS.E COULE —————
+ *
+ * Le dessin est un torrent : figé, il n'en a que la forme.
+ *
+ * Un second calque ne porte QUE les pixels bleus du torrent — découpés par
+ * leur TEINTE (172° à 246°), pas à la main, et bornés à l'intérieur du cadre :
+ * les deux bandes grises du haut et du bas sont d'un bleu-gris qui tombait
+ * dans la même teinte, et la lueur leur passait dessus.
+ *
+ * Ce qui bouge, c'est la LUMIÈRE, pas le dessin : une bande claire traverse en
+ * biais, sans fin. Déplacer l'image elle-même l'aurait déformée ou aurait
+ * laissé un trou derrière elle.
+ *
+ * ⚠️ Le calque est un `::before`, donc il lui faut sa propre ligne dans le bloc
+ * « mouvement réduit » : la règle qui y ratisse `#overlay button *` n'attrape
+ * pas les pseudo-éléments (même piège que le reflet du bouton TUTO).
+ */
+#overlay #btnVSE.dessine::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: url(./ui/vse-eau.webp) center / 100% 100% no-repeat;
+  -webkit-mask-image: linear-gradient(118deg, transparent 36%, #000 50%, transparent 64%);
+  mask-image: linear-gradient(118deg, transparent 36%, #000 50%, transparent 64%);
+  -webkit-mask-size: 300% 300%;
+  mask-size: 300% 300%;
+  animation: eauCoule 3.8s linear infinite;
+  /* `screen` : la lueur ÉCLAIRE l'eau, elle ne la repeint pas. */
+  mix-blend-mode: screen;
+  opacity: 0.8;
+  pointer-events: none;
+}
+/*
+ * 🎋 Et l'eau des bambous, sur la tuile Infinity.
+ *
+ * Même mécanique, deux réglages à part : les quatre segments d'eau sont
+ * petits et espacés, donc la lueur est un peu plus opaque pour se voir ; et
+ * elle met 4,6 s au lieu de 3,8, pour que les deux tuiles voisines ne battent
+ * pas ensemble — deux lueurs synchronisées se liraient comme un clignotant.
+ */
+#overlay #btnInfini.dessine {
+  position: relative;
+  overflow: hidden;
+}
+#overlay #btnInfini.dessine::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: url(./ui/infini-eau.webp) center / 100% 100% no-repeat;
+  -webkit-mask-image: linear-gradient(100deg, transparent 38%, #000 50%, transparent 62%);
+  mask-image: linear-gradient(100deg, transparent 38%, #000 50%, transparent 62%);
+  -webkit-mask-size: 300% 300%;
+  mask-size: 300% 300%;
+  animation: eauCoule 4.6s linear infinite;
+  mix-blend-mode: screen;
+  opacity: 0.9;
+  pointer-events: none;
+}
+@keyframes eauCoule {
+  from {
+    -webkit-mask-position: 150% 150%;
+    mask-position: 150% 150%;
+  }
+  to {
+    -webkit-mask-position: -70% -70%;
+    mask-position: -70% -70%;
+  }
+}
+
+/* 🥷 L'avis de recherche : le nom du guerrier va dans la place laissée vide à
+   GAUCHE, l'affiche occupe la droite. */
+#overlay #btnRoster.dessine {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0 30% 0 7% !important;
+}
+#btnRoster .jp-mini {
+  flex: none;
+  font-size: 0.95rem;
+  opacity: 0.9;
+}
+#btnRoster .nom {
+  font-size: 0.92rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ← Le retour : la flèche dorée, sur tous les en-têtes. */
+#overlay button.back {
+  width: 58px;
+  height: 34px;
+  font-size: 0;
+  background: url(./ui/retour.webp) center / contain no-repeat;
+  border: none;
+  box-shadow: none;
+}
+
+/*
+ * ————— 🖌️ L'EFFET PINCEAU —————
+ *
+ * Les dessins portent leurs propres mots ; ceux que le JEU écrit (un pseudo,
+ * un nom de guerrier, un code) doivent leur ressembler, sinon l'écran se lit
+ * en deux voix.
+ *
+ * On ne charge pas de police d'écriture pour ça : un fichier de plus à
+ * attendre, et un rendu qui saute quand elle arrive. On MASQUE le texte avec
+ * une trame d'encre (`encre.webp`, fabriquée à la main) — le poil du pinceau
+ * saute par endroits, et la lettre garde sa couleur, quelle qu'elle soit.
+ *
+ * ⚠️ Un navigateur qui ignore `mask-image` affiche le texte NORMALEMENT : on
+ * perd le grain, jamais le mot.
+ */
+.pinceau {
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", serif;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  -webkit-mask-image: url(./ui/encre.webp);
+  mask-image: url(./ui/encre.webp);
+  -webkit-mask-size: 180px;
+  mask-size: 180px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+/*
+ * ————— 🏮 L'ÉCRAN « JOUER EN LIGNE » —————
+ *
+ * Les deux actions tiennent sur UNE rangée compacte : la partie rapide et la
+ * création de salon sont des portes, pas le contenu de l'écran. Ce qui doit
+ * respirer ici, c'est la liste des salons ouverts, sous la plaque du code.
+ *
+ * La section occupe toute la hauteur disponible et le dernier champ (la liste)
+ * prend la place restante : sur une fenêtre basse, elle défile dans l'écran
+ * plutôt que de s'écraser à quelques pixels.
+ */
+#scr-salon {
+  height: 100%;
+  gap: 10px;
+}
+#scr-salon > .head {
+  flex: none;
+}
+#scr-salon .stack {
+  flex: none;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 0;
+}
+#overlay #scr-salon .stack > button {
+  flex: 1 1 150px;
+  width: auto;
+  max-width: 204px;
+  padding: 10px 8px;
+  font-size: 0.82rem;
+  letter-spacing: 0.03em;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+#scr-salon > .field {
+  flex: none;
+}
+#scr-salon > .field:last-child {
+  flex: 1 1 auto;
+  min-height: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#scr-salon > .field:last-child > .row.spread {
+  flex: none;
+}
+#scr-salon button#btnRefresh {
+  padding: 6px 10px;
+  font-size: 0.9rem;
+}
+
+/*
+ * ————— 🪵 LE TABLEAU DES SALONS —————
+ *
+ * Le cadre de bois vient d'une DÉCOUPE du dessin (`salons-cadre.webp`) : les
+ * quatre bords sont pris au ras de la planche peinte, sans la marge transparente
+ * qui décalait le cadre. L'intérieur est une trame de bois prise dans la même
+ * planche, entre deux rangées.
+ *
+ * ⚠️ Le dessin entier ne pouvait pas servir de fond : il porte QUATRE rangées
+ * dessinées, et la liste en affiche zéro, deux ou dix. Les traits ne seraient
+ * jamais tombés sous les vrais salons.
+ *
+ * ⚠️ La découpe en neuf morceaux s'arrête AVANT les traits dessinés (19 px en
+ * haut, 29 px à droite, 32 px en bas, 15 px à gauche). Plus large, elle
+ * emportait le début des rangées, qui réapparaissaient en petits tirets noirs
+ * le long du bord. C'est `border-width` qui agrandit le cadre — la partie marron
+ * reste entière — et non la découpe.
+ */
+.salonlist.bois::-webkit-scrollbar {
+  width: 6px;
+}
+.salonlist.bois::-webkit-scrollbar-thumb {
+  background: rgba(60, 38, 22, 0.45);
+  border-radius: 3px;
+}
+.salonlist.bois {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(60, 38, 22, 0.45) transparent;
+  background: url(./ui/bois.webp) repeat;
+  background-size: 100% auto;
+  background-clip: padding-box;
+  border-style: solid;
+  border-color: transparent;
+  border-width: clamp(20px, 4.1vw, 28px) clamp(30px, 6.4vw, 44px) clamp(32px, 7vw, 48px)
+    clamp(16px, 3.2vw, 22px);
+  border-image-source: url(./ui/salons-cadre.webp);
+  border-image-slice: 19 29 32 15;
+  border-image-width: 1;
+  border-image-outset: 0;
+  border-image-repeat: stretch;
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 220px;
+  padding: 12px 16px;
+  gap: 0;
+}
+/* Sur le bois clair, l'encre est SOMBRE. Une rangée est soulignée comme sur le
+   dessin : c'est le trait qui porte le pseudo. */
+#overlay .bois button.salonrow {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid rgba(48, 30, 18, 0.45);
+  border-radius: 0;
+  color: #2b1d14;
+  min-height: 46px;
+  padding: 12px 6px;
+}
+#overlay .bois button.salonrow:last-child {
+  border-bottom: none;
+}
+.bois .salonhost {
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", serif;
+  font-weight: 700;
+  -webkit-mask-image: url(./ui/encre.webp);
+  mask-image: url(./ui/encre.webp);
+  -webkit-mask-size: 180px;
+  mask-size: 180px;
+}
+.bois .saloncount {
+  color: #5c3f27;
+}
+.bois .salonempty {
+  color: #4a3324;
+  opacity: 0.85;
+  margin: auto 0;
+}
+
+/*
+ * ————— 🔑 LA PLAQUE DU CODE —————
+ * Le champ rose reçoit la saisie, le sceau jaune est le bouton. Les
+ * proportions viennent du dessin ; la saisie est centrée dans l'ovale.
+ * La plaque est volontairement plus étroite que l'écran : collée au code,
+ * elle ne doit pas voler la place du tableau des salons.
+ */
+.plaquecode {
+  width: min(240px, 72%);
+  margin-inline: auto;
+  background: url(./ui/code.webp) center / 100% 100% no-repeat;
+  aspect-ratio: 528 / 110;
+  align-items: center;
+  gap: 0;
+  padding: 0 2%;
+}
+#overlay .plaquecode input {
+  flex: 1;
+  min-width: 0;
+  height: 58%;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: #3a2418;
+  text-align: center;
+  letter-spacing: 0.32em;
+}
+#overlay .plaquecode input::placeholder {
+  color: rgba(58, 36, 24, 0.5);
+}
+/* Le sceau : sa surface est cliquable, mais tout ce qu'on y voit est dessiné. */
+#overlay button.sceau {
+  flex: none;
+  width: 21%;
+  align-self: stretch;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  font-size: 0;
+  padding: 0;
+}
+/* Muet pour l'œil, present pour le lecteur d'écran. */
+.field > label.muet {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* ——— Choix du guerrier ——— */
@@ -1435,6 +2233,17 @@ body {
 }
 
 /* Le sélecteur à 3 positions (qualité graphique) */
+/*
+ * ⚠️ Trois colonnes par défaut, DEUX quand il y a quatre onglets.
+ *
+ * Quatre boutons sur une grille de trois retomberaient en 3 + 1 : une
+ * quatrième tuile seule sur sa ligne, qu'on lit comme un défaut. Et quatre
+ * colonnes sur un téléphone étroit laisseraient 80 px chacune — « Course
+ * Infinity » y casserait en trois lignes.
+ */
+.seg.quatre {
+  grid-template-columns: repeat(2, 1fr);
+}
 .seg {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1457,6 +2266,43 @@ body {
 #overlay .seg button.on {
   background: #e24b3a;
   color: #fff;
+}
+
+/*
+ * 🎮 Un panneau de mode dans l'aide. Il n'a pas de décor à lui : ce sont les
+ * mêmes paragraphes que le reste de la page, simplement montrés ou cachés
+ * ensemble. Lui donner un cadre le détacherait de l'écran alors qu'il en fait
+ * partie.
+ */
+.aidemode {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+/*
+ * 🎓 Un bouton d'en-tête ANNONCÉ mais pas encore branché.
+ *
+ * ⚠️ Il faut qu'il se voie ET qu'on comprenne qu'il ne répond pas. À demi
+ * effacé, il dit « ça vient » ; à pleine opacité, on taperait dessus trois
+ * fois avant de conclure que le jeu est cassé.
+ *
+ * ⚠️ L'opacité est montée deux fois : 0,35, puis 0,55, puis 0,75. Un émoji a
+ * SES propres couleurs, et 🎓 est sombre : sur un fond sombre, l'affaiblir le
+ * fait disparaître au lieu de le calmer. On voyait une tache qu'on prend pour
+ * un défaut d'affichage, pas un bouton qui attend.
+ *
+ * C'est donc le LISÉRÉ TIRETÉ qui porte le message — il dit « pas encore »
+ * sans rien effacer — et l'opacité ne fait plus qu'adoucir.
+ */
+#overlay button.aidebtn:disabled {
+  opacity: 0.75;
+  border-style: dashed;
+  cursor: default;
+}
+#overlay button.aidebtn:disabled:active {
+  transform: none;
 }
 
 /* ——— Comment jouer ——— */
@@ -1525,6 +2371,15 @@ body {
   border-radius: 9px;
   background: rgba(20, 25, 42, 0.5);
 }
+/*
+ * ⚠️ Le corps de la carte doit pouvoir RÉTRÉCIR. Un élément flex refuse par
+ * défaut de descendre sous sa largeur mini de contenu — et avec des pastilles
+ * en `nowrap`, cette largeur mini dépasse la carte. Sans ce `min-width: 0`,
+ * elles sortent du cadre au lieu de passer à la ligne.
+ */
+.sort > div {
+  min-width: 0;
+}
 /* L'icône ne doit ni rétrécir ni bouger quand le texte passe à la ligne */
 .sortic {
   flex: none;
@@ -1538,6 +2393,15 @@ body {
   font-size: 0.9rem;
 }
 /* Le ciblage : une étiquette discrète collée au nom */
+/*
+ * ♾️ La pastille des absents de la course sans fin. Même forme que le ciblage
+ * — c'est le même genre d'information, « où ça vaut » — mais en gris : l'or est
+ * réservé à ce qu'un sort FAIT, pas à ce qu'il ne fait pas.
+ */
+.sortcible.horsinfini {
+  background: rgba(154, 164, 192, 0.14);
+  color: #9aa4c0;
+}
 .sortcible {
   margin-left: 7px;
   padding: 1px 6px;
@@ -1563,6 +2427,68 @@ body {
   height: 38px;
   padding: 0;
   font-size: 1.05rem;
+}
+/*
+ * ⚠️ SEUL LE PREMIER pousse vers la droite.
+ *
+ * `margin-left: auto` sur deux voisins ne colle pas le second au premier : les
+ * deux marges automatiques se PARTAGENT l'espace libre, et il s'ouvre un trou
+ * entre eux. Mesuré dans l'en-tête de Jouer : 26 px au lieu des 10 px de la
+ * rangée. Le second n'a donc rien à pousser — le premier l'a déjà fait.
+ */
+.aidebtn + .aidebtn {
+  margin-left: 0;
+}
+
+/*
+ * ————— 🎓 « TUTO » : un mot qui appelle —————
+ *
+ * Un MOT, pas un émoji. 🎓 ne se lit « tutoriel » que pour qui connaît déjà le
+ * jeu — et ce bouton parle justement à celui qui ne le connaît pas.
+ *
+ * Et il BOUGE AU REPOS, sans attendre qu'on le survole. Sous le pouce, le
+ * survol n'existe pas : ne l'animer qu'au passage de la souris, ce serait ne
+ * jamais l'animer pour le joueur mobile — celui qui a le plus de chances
+ * d'arriver sans rien savoir. Deux mouvements, lents et décalés :
+ *  · une LUEUR qui respire autour du cadre, toutes les 2,8 s ;
+ *  · un REFLET qui traverse le mot, toutes les 4,2 s.
+ * Ni clignotement ni saut : il doit attirer l'œil sans voler la vedette aux
+ * trois tuiles juste en dessous, qui sont ce qu'on est venu choisir.
+ *
+ * ⚠️ Le reflet vit dans `::after`, d'où sa ligne à lui dans le bloc « mouvement
+ * réduit » : la règle qui ratisse `#overlay button *` n'attrape pas les
+ * pseudo-éléments.
+ */
+#overlay button.tutobtn {
+  position: relative;
+  overflow: hidden; /* le reflet ne déborde pas du cadre */
+  width: auto;
+  /* À gauche, un cran de plus : l'espacement des lettres laisse un vide APRÈS
+     la dernière, et le mot paraîtrait poussé vers la gauche. */
+  padding: 0 11px 0 calc(11px + 0.16em);
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: #e6c66a;
+  border-color: rgba(214, 172, 90, 0.6);
+  animation: tutoRespire 2.8s ease-in-out infinite;
+}
+@keyframes tutoRespire {
+  0%, 100% { box-shadow: 0 0 0 rgba(214, 172, 90, 0); }
+  50% { box-shadow: 0 0 14px rgba(214, 172, 90, 0.5); }
+}
+#overlay button.tutobtn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 30%, rgba(255, 238, 190, 0.55) 50%, transparent 70%);
+  transform: translateX(-110%);
+  animation: tutoReflet 4.2s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes tutoReflet {
+  0%, 62% { transform: translateX(-110%); }
+  88%, 100% { transform: translateX(110%); }
 }
 
 /* ——— Attente / verdict ——— */
@@ -1646,6 +2572,9 @@ body {
   gap: 6px;
   max-height: 30vh;
   overflow-y: auto;
+  /* Ne rétrécit jamais : sur une fenêtre basse, une liste qui défile se
+     laisse réduire à zéro. Voir `.scores` pour le détail. */
+  flex: none;
 }
 .salonempty {
   font-size: 0.85rem;
@@ -1672,11 +2601,49 @@ body {
 }
 
 /* ——— Le lobby ——— */
+/* ——— 🌍 Le choix du pays, dans l'écran Compte ———
+   Encadré comme l'état du compte juste au-dessus : c'est un bloc d'identité,
+   pas un réglage perdu au milieu des boutons de connexion. */
+.drapeau-choix {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin: 14px 0 4px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  background: rgba(21, 26, 44, 0.55);
+  border: 1px solid #2b3350;
+}
+.drapeau-choix > b {
+  font-size: 0.95rem;
+}
+.drapeau-choix > small {
+  color: #9aa4c0;
+  line-height: 1.5;
+  margin-bottom: 4px;
+}
+/* Les drapeaux émoji ne s'alignent pas avec le texte du menu déroulant sans un
+   peu d'air : deux espaces dans l'option ne suffisent pas sur tous les systèmes. */
+.drapeau-choix select {
+  font-size: 0.95rem;
+  letter-spacing: 0.02em;
+}
+
 .lobbyhint {
   font-size: 0.85rem;
   color: #9aa4c0;
   min-height: 1.2em;
   text-align: center;
+}
+/* ⏳ Le décompte du salon : le même mot d'ambiance, mais il ne dit plus une
+   ambiance — il dit qu'il faut se tenir prêt. Vermillon et plus gros, parce que
+   c'est la seule ligne de l'écran qui compte à ce moment-là. */
+.lobbyhint.compte {
+  color: #e24b3a;
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
 }
 .lobbylist {
   display: flex;
@@ -1685,6 +2652,9 @@ body {
   max-height: 26vh;
   overflow-y: auto;
   width: 100%;
+  /* Ne rétrécit jamais : sur une fenêtre basse, une liste qui défile se
+     laisse réduire à zéro. Voir `.scores` pour le détail. */
+  flex: none;
 }
 .lobbyrow {
   display: flex;
@@ -1780,6 +2750,9 @@ body {
   margin: 16px 0 4px;
   max-height: 46vh;
   overflow-y: auto;
+  /* Ne rétrécit jamais : sur une fenêtre basse, une liste qui défile se
+     laisse réduire à zéro. Voir `.scores` pour le détail. */
+  flex: none;
 }
 .resrow {
   display: flex;
@@ -1906,10 +2879,56 @@ body {
   flex-wrap: wrap;
   gap: 8px;
 }
+/* ⚠️ TOUS LES BOUTONS DE FIN À LA MÊME TAILLE.
+   « Quitter » se retrouvait large ou étroit selon la longueur des autres —
+   « Rejouer » et « Retour au lobby » n'ont pas le même nombre de lettres, et
+   la ligne les répartissait au prorata. Un bouton dont la taille dépend du
+   texte du voisin se lit comme une hiérarchie qu'on n'a pas voulue.
+   `flex: 1 1 0` les rend égaux : c'est la PLACE qui se partage, plus le mot. */
+#overlay .fin-row > button {
+  flex: 1 1 0;
+  min-width: 0;
+  /*
+   * ⚠️ UNE BORDURE POUR TOUS, MÊME INVISIBLE — sinon ils ne font PAS la même
+   * largeur, `flex: 1` ou pas.
+   *
+   * `flex-basis: 0` dimensionne la boîte de CONTENU : bordures et marges
+   * viennent s'ajouter par-dessus le partage. « Quitter » porte 2 px de bordure
+   * de chaque côté, « Rejouer » aucune — mesuré à l'écran : 4 px d'écart, et
+   * l'un des deux paraissait plus large sans qu'on l'ait voulu.
+   *
+   * Une bordure transparente ne se voit pas : le fond se peint DESSOUS
+   * (`background-clip` vaut `border-box` par défaut). Elle ne sert qu'à donner
+   * à tous la même boîte.
+   */
+  border-width: 2px;
+  border-style: solid;
+}
+#overlay .fin-row > button.primary {
+  border-color: transparent;
+  /* La marge haute de `.primary` décalait ce seul bouton d'un cheveu. */
+  margin-top: 0;
+}
+/* Un bouton caché ne doit pas garder sa part : sinon « Quitter » resterait
+   coincé sur un tiers de la ligne alors qu'il est seul. */
+.fin-row > button.hidden {
+  display: none;
+}
 #overlay button.lobby {
   background: #3a5ba8;
   border-color: #4a6fc4;
   color: #eaf0ff;
+}
+/* ⚠️ Sa propre lueur au survol, sinon il hérite du VERMILLON : le survol
+   général creuse une ombre rouge, et un bouton bleu posé sur un halo rouge a
+   l'air d'une erreur de rendu. Même raison pour le vert du « prêt ». */
+@media (hover: hover) and (pointer: fine) {
+  #overlay button.lobby:hover {
+    box-shadow: 0 10px 26px rgba(58, 91, 168, 0.5);
+  }
+  #overlay button#btnReady.on:hover {
+    box-shadow: 0 10px 26px rgba(47, 96, 80, 0.5);
+  }
 }
 
 /* ——— 🏆 Le tableau des meilleurs temps ——— */
@@ -1919,10 +2938,26 @@ body {
   gap: 6px;
   width: 100%;
   margin: 4px 0 14px;
-  /* Dix lignes ne tiennent pas sur un écran de téléphone : on fait défiler
-     la LISTE, pas la page — le bouton « Effacer » doit rester atteignable. */
+  /* Dix lignes ne tiennent pas sur un téléphone : on fait défiler la LISTE
+     plutôt que la page, pour garder les onglets sous le pouce. */
   max-height: 52vh;
   overflow-y: auto;
+  /*
+   * ⚠️ `flex: none` — LA LIGNE QUI EMPÊCHE LA LISTE DE DISPARAÎTRE.
+   *
+   * L'écran est une colonne flex, et la liste en était le seul élément
+   * élastique : sur une fenêtre basse, elle encaissait À ELLE SEULE tout ce
+   * qui manquait. Mesuré sur une fenêtre de 420 px de haut : 7 px de liste
+   * pour 763 px de contenu — un huitième de ligne — pendant que l'en-tête,
+   * les deux rangées d’onglets et le bouton OK gardaient leur pleine taille.
+   * Et l'écran ne défilait même pas : plus rien ne dépassait de lui.
+   *
+   * Un conteneur qui défile a un `min-height` implicite de ZÉRO — rien ne
+   * l'empêche d'être réduit à néant. En refusant de rétrécir, la liste garde
+   * min(son contenu, 52vh), et c'est l'ÉCRAN qui déborde donc qui défile —
+   * ce qu'il sait faire depuis toujours.
+   */
+  flex: none;
 }
 .score {
   display: flex;
@@ -1996,6 +3031,12 @@ body {
   font-size: 1.2rem;
   opacity: 0.85;
 }
+/* 🏪 Fermée : le mot se lit, mais en retrait — ce n'est pas un solde, et il
+   ne doit pas en avoir l'éclat. */
+#bourseRow.ferme #bourse {
+  font-weight: 600;
+  color: #9aa4c0;
+}
 
 /* Les deux soldes, en tête de boutique */
 .bourse-grande {
@@ -2012,6 +3053,30 @@ body {
   border-radius: 9px;
   background: rgba(61, 69, 96, 0.3);
   border: 1px solid #3d4560;
+}
+/*
+ * ⚠️ LE MONTANT ET SON NOM SONT DEUX BLOCS, ET LE NOM NE SE COLORTE PAS.
+ *
+ * La couleur de la pavé identifie la monnaie (or = Mon, vert = jade) : c'est
+ * utile, mais ce n'est pas une légende. Un joueur qui ne sait pas que le vert
+ * est du jade n'a rien à quoi raccrocher — et une étiquette qui prend la
+ * couleur du montant se fond dedans au lieu de le nommer.
+ *
+ * D'où le `small` en dessous, dans la couleur du TEXTE : il dit le mot, et le
+ * pavé dit la matière. Répéter le mot ne sert personne.
+ */
+.bourse-grande span b {
+  display: block;
+  font-size: 1.15rem;
+  line-height: 1.2;
+}
+.bourse-grande span small {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.75;
 }
 /* Le jade a sa couleur : on distingue les deux monnaies d'un coup d'œil */
 #bourseHisui {
@@ -2189,4 +3254,575 @@ body {
   font-size: 0.85rem;
   text-align: left;
   line-height: 1.4;
+}
+
+/* ————— ♾️ Le brasier qui poursuit, en mode infini —————
+
+   Un effet d'ÉCRAN, pas un décor : la caméra regarde devant, un mur de feu
+   dans le dos du coureur ne se verrait jamais. Le feu envahit donc l'image par
+   le bas et par les bords, là où l'œil le perçoit sans quitter la piste des
+   yeux.
+
+   ⚠️ TOUT EST PILOTÉ PAR UNE SEULE VARIABLE, `--proche` (0 → 1). Le jeu ne
+   touche qu'à elle ; la mise en scène vit ici. Sans ça, il faudrait écrire six
+   états en dur des deux côtés et les tenir d'accord.
+
+   `--proche` vaut 0 hors du mode infini : l'élément est alors totalement
+   transparent et ne coûte rien. */
+#brasier {
+  --proche: 0;
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  /*
+   * ⚠️ PAS DE `z-index` ICI, comme #terre et #flash juste au-dessus.
+   *
+   * Un `z-index: 3` faisait passer le brasier PAR-DESSUS le menu : à la mort,
+   * l'écran de fin s'affichait noyé d'orange et le bouton « rejouer » devenait
+   * illisible. `#overlay` se peint en `auto`, donc selon l'ordre du DOM — il
+   * suffit que le brasier soit déclaré avant lui dans index.html, ce qui est le
+   * cas. Le feu reste alors visible EN FOND derrière le menu translucide, ce
+   * qui est exactement l'effet voulu.
+   */
+  opacity: var(--proche);
+  /* La lueur monte du bas ; sa hauteur suit `--proche`, si bien que le feu
+     paraît GAGNER du terrain plutôt que simplement s'éclaircir. */
+  background:
+    radial-gradient(
+      ellipse 140% calc(18% + var(--proche) * 42%) at 50% 104%,
+      rgba(255, 214, 120, 0.95) 0 12%,
+      rgba(255, 122, 34, 0.85) 30%,
+      rgba(190, 44, 12, 0.55) 55%,
+      transparent 80%
+    ),
+    radial-gradient(
+      ellipse calc(10% + var(--proche) * 16%) 90% at -2% 70%,
+      rgba(255, 120, 40, 0.7) 0 40%,
+      transparent 75%
+    ),
+    radial-gradient(
+      ellipse calc(10% + var(--proche) * 16%) 90% at 102% 70%,
+      rgba(255, 120, 40, 0.7) 0 40%,
+      transparent 75%
+    );
+  /* Le vacillement : jamais tout à fait immobile, jamais régulier non plus. */
+  animation: brasierVacille 0.9s ease-in-out infinite alternate;
+}
+@keyframes brasierVacille {
+  from {
+    filter: brightness(0.92) saturate(1);
+    transform: scaleY(0.985);
+  }
+  to {
+    filter: brightness(1.12) saturate(1.15);
+    transform: scaleY(1.02);
+  }
+}
+
+/* Le dernier palier : il ne reste qu'un coup à encaisser. Le rythme double et
+   la teinte vire au blanc-jaune — on doit SENTIR que c'est maintenant, sans
+   avoir à lire un chiffre. */
+#brasier.critique {
+  animation-duration: 0.32s;
+}
+
+/* ⚠️ Certains joueurs ne supportent pas les clignotements rapides, et un feu
+   qui bat à 3 Hz en plein écran en est un. On garde la couleur — c'est elle
+   qui porte l'information — et l'on retire le battement. */
+@media (prefers-reduced-motion: reduce) {
+  #brasier,
+  #brasier.critique {
+    animation: none;
+  }
+}
+
+/* ————— ♾️ Le droit à l'erreur —————
+
+   En haut AU MILIEU : c'est le seul chiffre qui décide de la partie, et le
+   chrono occupe déjà le coin gauche.
+
+   ⚠️ Six pastilles, pas un « 2 / 6 ». On lit un nombre de points d'un coup
+   d'œil, sans quitter la piste des yeux ; un chiffre demande de le lire PUIS de
+   le comparer au maximum. Sur une piste qui défile à 25 m/s, cette demi-seconde
+   est un obstacle raté. Le mot sous les pastilles ne sert qu'à lever le doute
+   la première fois — après, on ne regarde plus que les pastilles. */
+#degats {
+  position: fixed;
+  top: max(10px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+  text-align: center;
+}
+#degats.hidden {
+  display: none;
+}
+#degatsPuces {
+  display: flex;
+  gap: 5px;
+}
+#degatsPuces i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  /* Intacte : creuse et sobre. Elle ne doit pas attirer l'œil — c'est sa
+     DISPARITION qui porte l'information. */
+  background: rgba(255, 255, 255, 0.13);
+  border: 1.5px solid rgba(255, 255, 255, 0.4);
+  transition: background 0.25s ease, border-color 0.25s ease;
+}
+/* Encaissée : elle s'éteint en braise. Le feu la mange, littéralement. */
+#degatsPuces i.pris {
+  background: #e24b3a;
+  border-color: #ff9a5c;
+  box-shadow: 0 0 8px rgba(226, 75, 58, 0.75);
+}
+#degatsMot {
+  /*
+   * ⚠️ PETIT, ET BORNÉ EN LARGEUR.
+   *
+   * Le chrono occupe le coin gauche et les boutons le coin droit : au milieu,
+   * il ne reste qu'une bande étroite. En 420 px de large, ce mot passait sous
+   * les boutons. Il ne porte qu'un rappel — ce sont les PASTILLES qu'on lit en
+   * jouant — donc il cède la place plutôt que de se superposer.
+   */
+  font-size: 0.6rem;
+  max-width: 46vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: 0.05em;
+  color: #cbd2e6;
+  /* Un fond discret : ce mot se lit par-dessus une piste claire comme sombre. */
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(13, 16, 28, 0.55);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+/* Il ne reste qu'un coup : le mot passe au vermillon et bat avec le brasier. */
+#degats.critique #degatsMot {
+  color: #ff6a4d;
+  font-weight: 700;
+}
+#degats.critique #degatsPuces i:not(.pris) {
+  border-color: #ff6a4d;
+  animation: degatsDernier 0.6s ease-in-out infinite alternate;
+}
+@keyframes degatsDernier {
+  from {
+    box-shadow: 0 0 0 rgba(255, 106, 77, 0);
+  }
+  to {
+    box-shadow: 0 0 10px rgba(255, 106, 77, 0.9);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #degats.critique #degatsPuces i:not(.pris) {
+    animation: none;
+  }
+}
+
+/* ⚠️ La catégorie se choisit AVANT l'onglet, et doit se lire comme un niveau
+   au-dessus : plus haute, plus contrastée. Deux barres segmentées identiques
+   l'une sous l'autre donneraient six boutons de même poids, et l'on ne saurait
+   plus lequel commande l'autre. */
+.seg-cat {
+  margin-bottom: 6px;
+}
+.seg-cat button {
+  font-size: 0.92rem;
+  font-weight: 700;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+.seg-cat button.on {
+  background: #e24b3a;
+  border-color: #ff7a5c;
+  color: #fff;
+}
+
+/* ————— 🏺 Le compte des jarres, façon pièces de Mario Kart —————
+
+   Sous le chiffre principal, petit et permanent. Il ne clignote pas et ne
+   bouge pas : c'est un état qu'on consulte du coin de l'œil, pas une alerte.
+
+   ⚠️ Il porte AUSSI le pourcentage perdu. Un compteur seul dirait « 3 » sans
+   dire trois quoi ; c'est la vitesse qui manque, pas les jarres qui comptent. */
+#jarres {
+  /*
+   * ⚠️ EN BAS À DROITE, et hors de la rangée du HUD.
+   *
+   * `#hud` est un flex en ligne : laissé dedans, le compteur se rangeait à
+   * droite du chrono, en plein dans la bande des pastilles de dégâts. Il est
+   * donc `fixed`, dans le seul coin encore libre — le haut porte le chrono, les
+   * pastilles et la pause ; la gauche, la colonne de progression.
+   *
+   * ⚠️ Il se lit AVEC le pouce dessus, sur mobile : d'où la marge basse
+   * généreuse, qui le remonte au-dessus de la zone où la main se pose.
+   */
+  position: fixed;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: calc(max(18px, env(safe-area-inset-bottom)) + 8px);
+  font-size: 0.86rem;
+  color: #f0e8d8;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+#jarres.hidden {
+  display: none;
+}
+#jarres b {
+  font-weight: 800;
+}
+#jarres small {
+  margin-left: 5px;
+  font-size: 0.78em;
+  color: #ff9a5c;
+  font-weight: 700;
+}
+
+/* ————— ♾️ Le relevé de fin de course sans fin —————
+
+   Une ligne par chiffre : libellé à gauche, valeur à droite. Volontairement
+   plat — il n'y a rien à classer quand on court seul, seulement à comparer.
+   Un podium ferait croire à des adversaires. */
+.resume {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.resumeligne {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(21, 26, 44, 0.55);
+  border: 1px solid #2b3350;
+  color: #9aa4c0;
+  font-size: 0.9rem;
+}
+.resumeligne b {
+  font-size: 1.05rem;
+  color: #f0e8d8;
+  font-variant-numeric: tabular-nums;
+}
+/* La course qu'on vient de faire : c'est elle qu'on cherche des yeux. */
+.resumeligne.fort {
+  background: rgba(226, 75, 58, 0.16);
+  border-color: #e24b3a;
+  color: #f0c8bf;
+}
+.resumeligne.fort b {
+  font-size: 1.35rem;
+  color: #ffb08a;
+}
+
+/* ————— ⏸ Le bouton de pause et son voile ————— */
+
+/* Le coin droit, en colonne : le bouton, puis les rouleaux. */
+#hudDroite {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+/* ⚠️ PLUS PETIT À L'ŒIL, PAS SOUS LE DOIGT.
+
+   Il prenait 44 px, ce qui reste le minimum tenable pour un pouce : en dessous,
+   on rate le bouton et le geste devient un SWIPE — c'est-à-dire qu'on saute au
+   lieu de mettre en pause, en pleine course.
+
+   On réduit donc le carré visible à 34 px, et l'on rend la place perdue par une
+   zone tactile invisible qui déborde de 6 px tout autour (`::after`). Le bouton
+   paraît discret, mais il se touche toujours aussi bien — 46 px de cible. */
+.hudbtn {
+  /*
+   * ⚠️ SANS CECI, LE BOUTON NE RÉPOND À RIEN.
+   *
+   * `#hud` est en `pointer-events: none` — et il le faut : c'est un calque qui
+   * couvre tout le haut de l'écran, et sans ça il avalerait les swipes destinés
+   * à la piste. Mais la règle s'HÉRITE, donc elle éteignait aussi le seul
+   * enfant qui doit, lui, se laisser toucher.
+   *
+   * Le défaut est passé au travers de mes essais parce que je déclenchais le
+   * bouton en JavaScript (`.click()`), ce qui court-circuite le test de
+   * collision du pointeur : le code s'exécutait, alors qu'un vrai doigt — et
+   * une vraie souris — n'atteignait jamais le bouton.
+   */
+  pointer-events: auto;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid #2b3350;
+  background: rgba(13, 16, 28, 0.62);
+  color: #f0e8d8;
+  font-size: 0.82rem;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+/* La cible, invisible, plus large que le dessin. */
+.hudbtn::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+/* ⏸ La pause s'enfonce elle aussi. Elle est TOUJOURS touchée au doigt, en
+   pleine course : c'est le bouton du jeu qui a le plus besoin de dire
+   « oui, je t'ai senti » — l'écran change de toute façon, mais un dixième de
+   seconde plus tard, et sans ce creux on retape dessus. */
+.hudbtn:active {
+  background: rgba(226, 75, 58, 0.35);
+  border-color: #e24b3a;
+  transform: scale(0.9);
+}
+
+#pause {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  /* ⚠️ OPAQUE, ET C'EST VOULU. Un voile transparent laisserait lire les
+     obstacles qui approchent pendant qu'on réfléchit : un repos gratuit. */
+  background: rgba(13, 16, 28, 0.92);
+  backdrop-filter: blur(6px);
+}
+#pause.hidden {
+  display: none;
+}
+.pausebox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(320px, 100%);
+  text-align: center;
+}
+.pausebox > b {
+  font-size: 1.3rem;
+  letter-spacing: 0.06em;
+}
+.pausebox > small {
+  color: #9aa4c0;
+  line-height: 1.5;
+  margin-bottom: 4px;
+}
+
+/* ————— 🔴 Ton record, en tête de « Récentes » —————
+
+   ⚠️ Distinct de `.premier`, qui DORE la première ligne d'un classement. Ici il
+   n'y a personne à battre : c'est ta meilleure course parmi les tiennes. Le
+   vermillon la sépare de l'or des classements — deux rouges auraient dit la
+   même chose, alors que ce ne sont pas les mêmes premières places. */
+.score.record {
+  background: rgba(226, 75, 58, 0.16);
+  border-color: #e24b3a;
+}
+.score.record .scorerang,
+.score.record .scoretemps {
+  color: #ff8b6d;
+}
+.score.record .scorecorps b {
+  color: #ffb9a3;
+}
+
+/* ————————————————————————————————————————————————————————————
+   🎓 LE TUTORIEL
+   ———————————————————————————————————————————————————————————— */
+
+/*
+ * La fiche s'affiche pendant que la course est GELÉE.
+ *
+ * ⚠️ `pointer-events: none` PAR DÉFAUT, et c'est le point délicat. La plupart
+ * des étapes attendent un GESTE — un swipe vers le haut, vers le bas, sur le
+ * côté. Ces gestes sont écoutés sur `document.body` : une fiche qui capte le
+ * doigt les avalerait tous, et le joueur swiperait dans le vide en se croyant
+ * maladroit. Seules les étapes qui attendent un simple tap reprennent la main
+ * (`.tape`), parce que là c'est la fiche elle-même qu'on touche.
+ */
+#tuto {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 16px max(26px, env(safe-area-inset-bottom));
+  pointer-events: none;
+}
+#tuto.tape {
+  pointer-events: auto;
+  cursor: pointer;
+}
+#tuto.hidden {
+  display: none;
+}
+
+/*
+ * En BAS de l'écran, jamais au milieu. Le coureur, l'obstacle qui arrive et les
+ * trois lignes occupent le centre : c'est précisément ce qu'on explique, et le
+ * masquer pour l'expliquer serait absurde.
+ */
+.tutobox {
+  width: min(430px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 14px 16px 13px;
+  border-radius: 14px;
+  border: 1px solid #3d4560;
+  background: rgba(13, 16, 28, 0.93);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+  text-align: left;
+  animation: tutoMonte 0.32s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+@keyframes tutoMonte {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: none; }
+}
+.tutobox b {
+  font-size: 1.02rem;
+  letter-spacing: 0.04em;
+  color: #f0e8d8;
+}
+.tutobox p {
+  font-size: 0.87rem;
+  line-height: 1.5;
+  color: #c9d0e2;
+}
+.tutobox small {
+  font-size: 0.62rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #9aa4c0;
+}
+
+/* Le geste, en deux langues : le doigt d'abord — c'est le plus courant. */
+.tutogestes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.tutogeste {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(226, 75, 58, 0.16);
+  border: 1px solid rgba(226, 75, 58, 0.5);
+  color: #f0a89c;
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+/*
+ * ⚠️ Le rappel clavier ne s'affiche QUE sur un appareil à pointeur fin — donc
+ * une souris, donc un clavier. Annoncer « ↑ ou Z » sur un téléphone parlerait
+ * de touches qui n'existent pas, juste à côté du geste qui, lui, marche.
+ */
+.tutogeste.clavier {
+  display: none;
+  background: rgba(154, 164, 192, 0.14);
+  border-color: rgba(154, 164, 192, 0.4);
+  color: #c9d0e2;
+}
+@media (pointer: fine) {
+  .tutogeste.clavier {
+    display: inline-block;
+  }
+}
+
+/* ——— La fin du tutoriel : une animation, pas un podium ——— */
+#finAnim {
+  position: relative;
+  display: grid;
+  place-items: center;
+  gap: 6px;
+  padding: 22px 0 26px;
+  width: 100%;
+}
+#finAnim.hidden {
+  display: none;
+}
+/*
+ * Le kanji 修 (shū) — « ce qu'on a travaillé ». Il ARRIVE de loin et se pose,
+ * comme un sceau qu'on presse : le même geste que l'enseigne du titre, pour que
+ * la fin du tutoriel appartienne visiblement au même jeu.
+ */
+.finkanji {
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", serif;
+  font-size: 4.6rem;
+  line-height: 1;
+  color: #e24b3a;
+  text-shadow: 0 6px 30px rgba(226, 75, 58, 0.5);
+  animation: finKanji 0.72s cubic-bezier(0.25, 1.4, 0.4, 1) both;
+}
+@keyframes finKanji {
+  0% { opacity: 0; transform: scale(2.6) rotate(-9deg); filter: blur(7px); }
+  60% { opacity: 1; filter: blur(0); }
+  100% { opacity: 1; transform: none; }
+}
+.finmot {
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.3em;
+  margin-right: -0.3em;
+  color: #f0e8d8;
+  animation: finMot 0.5s ease-out 0.62s both;
+}
+@keyframes finMot {
+  from { opacity: 0; letter-spacing: 0.9em; margin-right: -0.9em; filter: blur(4px); }
+  to { opacity: 1; letter-spacing: 0.3em; margin-right: -0.3em; filter: blur(0); }
+}
+/*
+ * Le sceau tombe en dernier : on ne signe qu'une fois le mot écrit.
+ *
+ * ⚠️ EN HAUT, à côté du caractère — pas en bas. Posé au ras du mot, il tombait
+ * PAR-DESSUS « TUTORIEL TERMINÉ » et en mangeait deux lettres. Et c'est aussi
+ * sa vraie place : sur une estampe, le sceau se presse contre le trait, pas
+ * sur la légende.
+ */
+.finsceau {
+  position: absolute;
+  right: 14%;
+  top: 16px;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", serif;
+  font-size: 1.05rem;
+  color: #f4eedf;
+  background: #c33a2c;
+  border-radius: 5px;
+  transform: rotate(-8deg);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  animation: sceauAppose 0.5s cubic-bezier(0.3, 1.7, 0.5, 1) 1s both;
+}
+
+/*
+ * ⚠️ Rien ne bouge pour qui a demandé que rien ne bouge. Le réglage système
+ * existe pour de vraies raisons — vertiges, migraines — et une animation de
+ * félicitations ne vaut pas qu'on les déclenche.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .tutobox,
+  .finkanji,
+  .finmot,
+  .finsceau {
+    animation: none;
+  }
 }
