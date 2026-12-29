@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Kind } from './track'
 
 /**
- * ————— Les quatre biomes du Tournoi des Voies —————
+ * ————— Les biomes actifs du Tournoi des Voies —————
  *
  * La fiche de jeu décrit la course comme « une traversée des forêts de bambous,
  * villages en flammes, ponts au clair de lune et flancs enneigés du Fuji ».
@@ -227,7 +227,7 @@ const TUILE = 256
  *
  * ⚠️ Les textures sont créées à la DEMANDE et gardées : en fabriquer une par
  * course ferait fuir la mémoire vidéo, et les fabriquer toutes au chargement
- * ferait payer les quatre biomes à qui n'en verra qu'un.
+ * ferait payer tous les biomes actifs à qui n'en verra qu'un.
  */
 function faitTexture(dessin: (t: Peintre) => void): THREE.Texture | null {
   /*
@@ -1023,7 +1023,7 @@ export function densiteCourante() {
   return densiteDecor
 }
 
-const BAMBOUS: Biome = {
+export const BAMBOUS: Biome = {
   nom: 'Forêt de bambous',
   kanji: '竹',
   brume: 0x1c2e24,
@@ -3372,10 +3372,11 @@ const FUJI: Biome = {
  *
  * ————— ⚠️ LE PROPRE BIOME RETIRÉ DE LA COURSE —————
  *
- * La bambouseraie 竹 a vécu ici une saison, retirée de `BIOMES` pendant qu'on
- * lui cherchait un problème. Elle est revenue, et ce qu'elle a appris est resté.
+ * La bambouseraie 竹 reste entièrement définie dans ce fichier pour être reprise
+ * plus tard, mais elle est retirée de la SEULE liste active ci-dessous. Ne jamais
+ * la supprimer ni la mettre en commentaire : elle reste typée et vérifiable.
  *
- * La règle qu'elle a laissée, et qui vaut pour le prochain :
+ * Cette règle vaut pour tout prochain biome mis en pause :
  *
  * > **Un biome retiré n'est JAMAIS mis en commentaire.** Il reste dans le
  * > fichier, typé, vérifié à chaque build. Commenté, il cesse d'être compilé :
@@ -3387,7 +3388,7 @@ const FUJI: Biome = {
  * liste qui le fait exister en course — celle-ci. Il n'y a pas de seconde liste
  * à tenir, et c'est pour ça qu'il n'y en a pas.
  */
-export const BIOMES: readonly Biome[] = [BAMBOUS, VILLAGE, PONT, FUJI]
+export const BIOMES: readonly Biome[] = [VILLAGE, PONT, FUJI]
 
 /** L'ambiance à un instant donné : deux biomes et le fondu entre eux. */
 export interface Ambiance {

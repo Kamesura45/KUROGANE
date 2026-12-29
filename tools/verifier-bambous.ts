@@ -33,7 +33,7 @@
  *   node tools/verifier-bambous.ts
  */
 import * as THREE from 'three'
-import { BIOMES, setDensiteDecor, densiteCourante } from '../src/biomes.ts'
+import { BAMBOUS, setDensiteDecor, densiteCourante } from '../src/biomes.ts'
 import { mulberry32 } from '../src/track.ts'
 import { installerOiseaux, majOiseaux } from '../src/oiseaux.ts'
 import { NIVEAUX, ORDRE_QUALITE } from '../src/settings.ts'
@@ -44,11 +44,8 @@ function verifier(titre: string, ok: boolean, detail = '') {
   console.log(`  ${ok ? 'ok  ' : 'ECHEC'} ${titre}${detail ? '  → ' + detail : ''}`)
 }
 
-const bambous = BIOMES.find((b) => b.kanji === '竹')
-if (!bambous) {
-  console.log('ECHEC : la bambouseraie n est plus dans la course.')
-  process.exit(1)
-}
+const bambous = BAMBOUS
+verifier('la bambouseraie reste complète hors de la course', bambous.kanji === '竹')
 
 const GRAINES = Array.from({ length: 24 }, (_, i) => 101 + i * 977)
 const BOX = new THREE.Box3()
