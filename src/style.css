@@ -1750,14 +1750,76 @@ html.qualite-basse .tutobox {
 }
 
 /*
+ * ————— 🏮 L'ÉCRAN « JOUER EN LIGNE » —————
+ *
+ * Les deux actions tiennent sur UNE rangée compacte : la partie rapide et la
+ * création de salon sont des portes, pas le contenu de l'écran. Ce qui doit
+ * respirer ici, c'est la liste des salons ouverts, sous la plaque du code.
+ *
+ * La section occupe toute la hauteur disponible et le dernier champ (la liste)
+ * prend la place restante : sur une fenêtre basse, elle défile dans l'écran
+ * plutôt que de s'écraser à quelques pixels.
+ */
+#scr-salon {
+  height: 100%;
+  gap: 10px;
+}
+#scr-salon > .head {
+  flex: none;
+}
+#scr-salon .stack {
+  flex: none;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 0;
+}
+#overlay #scr-salon .stack > button {
+  flex: 1 1 150px;
+  width: auto;
+  max-width: 204px;
+  padding: 10px 8px;
+  font-size: 0.82rem;
+  letter-spacing: 0.03em;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+#scr-salon > .field {
+  flex: none;
+}
+#scr-salon > .field:last-child {
+  flex: 1 1 auto;
+  min-height: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#scr-salon > .field:last-child > .row.spread {
+  flex: none;
+}
+#scr-salon button#btnRefresh {
+  padding: 6px 10px;
+  font-size: 0.9rem;
+}
+
+/*
  * ————— 🪵 LE TABLEAU DES SALONS —————
  *
- * Le cadre de bois vient du dessin, découpé en bordure ; l'intérieur est une
- * trame de bois prise dans la même planche, entre deux rangées.
+ * Le cadre de bois vient d'une DÉCOUPE du dessin (`salons-cadre.webp`) : les
+ * quatre bords sont pris au ras de la planche peinte, sans la marge transparente
+ * qui décalait le cadre. L'intérieur est une trame de bois prise dans la même
+ * planche, entre deux rangées.
  *
  * ⚠️ Le dessin entier ne pouvait pas servir de fond : il porte QUATRE rangées
  * dessinées, et la liste en affiche zéro, deux ou dix. Les traits ne seraient
  * jamais tombés sous les vrais salons.
+ *
+ * ⚠️ La découpe en neuf morceaux s'arrête AVANT les traits dessinés (19 px en
+ * haut, 29 px à droite, 32 px en bas, 15 px à gauche). Plus large, elle
+ * emportait le début des rangées, qui réapparaissaient en petits tirets noirs
+ * le long du bord. C'est `border-width` qui agrandit le cadre — la partie marron
+ * reste entière — et non la découpe.
  */
 .salonlist.bois::-webkit-scrollbar {
   width: 6px;
@@ -1770,9 +1832,21 @@ html.qualite-basse .tutobox {
   scrollbar-width: thin;
   scrollbar-color: rgba(60, 38, 22, 0.45) transparent;
   background: url(./ui/bois.webp) repeat;
-  border: 12px solid transparent;
-  border-image: url(./ui/salons.webp) 20 / 11px / 0 stretch;
-  padding: 4px 8px;
+  background-size: 100% auto;
+  background-clip: padding-box;
+  border-style: solid;
+  border-color: transparent;
+  border-width: clamp(20px, 4.1vw, 28px) clamp(30px, 6.4vw, 44px) clamp(32px, 7vw, 48px)
+    clamp(16px, 3.2vw, 22px);
+  border-image-source: url(./ui/salons-cadre.webp);
+  border-image-slice: 19 29 32 15;
+  border-image-width: 1;
+  border-image-outset: 0;
+  border-image-repeat: stretch;
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 220px;
+  padding: 12px 16px;
   gap: 0;
 }
 /* Sur le bois clair, l'encre est SOMBRE. Une rangée est soulignée comme sur le
@@ -1783,7 +1857,8 @@ html.qualite-basse .tutobox {
   border-bottom: 2px solid rgba(48, 30, 18, 0.45);
   border-radius: 0;
   color: #2b1d14;
-  padding: 9px 2px;
+  min-height: 46px;
+  padding: 12px 6px;
 }
 #overlay .bois button.salonrow:last-child {
   border-bottom: none;
@@ -1802,14 +1877,19 @@ html.qualite-basse .tutobox {
 .bois .salonempty {
   color: #4a3324;
   opacity: 0.85;
+  margin: auto 0;
 }
 
 /*
  * ————— 🔑 LA PLAQUE DU CODE —————
  * Le champ rose reçoit la saisie, le sceau jaune est le bouton. Les
  * proportions viennent du dessin ; la saisie est centrée dans l'ovale.
+ * La plaque est volontairement plus étroite que l'écran : collée au code,
+ * elle ne doit pas voler la place du tableau des salons.
  */
 .plaquecode {
+  width: min(240px, 72%);
+  margin-inline: auto;
   background: url(./ui/code.webp) center / 100% 100% no-repeat;
   aspect-ratio: 528 / 110;
   align-items: center;

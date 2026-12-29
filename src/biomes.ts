@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Kind } from './track'
 
 /**
- * ————— Les quatre biomes du Tournoi des Voies —————
+ * ————— Les biomes actifs du Tournoi des Voies —————
  *
  * La fiche de jeu décrit la course comme « une traversée des forêts de bambous,
  * villages en flammes, ponts au clair de lune et flancs enneigés du Fuji ».
@@ -229,7 +229,7 @@ const TUILE = 256
  *
  * ⚠️ Les textures sont créées à la DEMANDE et gardées : en fabriquer une par
  * course ferait fuir la mémoire vidéo, et les fabriquer toutes au chargement
- * ferait payer les quatre biomes à qui n'en verra qu'un.
+ * ferait payer tous les biomes actifs à qui n'en verra qu'un.
  */
 function faitTexture(dessin: (t: Peintre) => void): THREE.Texture | null {
   /*
@@ -3393,7 +3393,7 @@ const FUJI: Biome = {
  * appris est resté — la lisière, les touffes, ses volées d'oiseaux : rien de
  * tout cela n'existe ailleurs que dans ce fichier.
  *
- * La règle qu'elle a laissée, et qui vaut pour le prochain :
+ * Cette règle vaut pour tout prochain biome mis en pause :
  *
  * > **Un biome retiré n'est JAMAIS mis en commentaire.** Il reste dans le
  * > fichier, typé, vérifié à chaque build. Commenté, il cesse d'être compilé :

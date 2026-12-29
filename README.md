@@ -1987,13 +1987,17 @@ perd le grain, jamais le mot.
 Le dessin porte **quatre rangées** ; la liste en affiche zéro, deux ou dix. Il ne
 pouvait donc pas servir de fond tel quel — les traits ne seraient jamais tombés
 sous les vrais salons. On en tire deux choses : le **cadre**, découpé en
-`border-image`, et une **trame de bois** prise entre deux rangées, répétée à
-l'intérieur. Chaque salon est une ligne soulignée à l'encre, comme sur le dessin,
-et toute la ligne est le bouton pour rejoindre.
+`border-image` depuis `salons-cadre.webp` (la planche recadrée au ras du dessin,
+sans la marge transparente qui décalait le cadre), et une **trame de bois** prise
+entre deux rangées dans la planche d'origine, répétée à l'intérieur. Chaque salon
+est une ligne soulignée à l'encre, comme sur le dessin, et toute la ligne est le
+bouton pour rejoindre.
 
-⚠️ **La découpe du cadre vaut 20 px, pas 34.** Plus large, elle emportait le
-début des traits dessinés, qui réapparaissaient en petits tirets noirs le long du
-bord gauche.
+⚠️ **La découpe en neuf morceaux s'arrête avant les traits dessinés** : 19 px en
+haut, 29 px à droite, 32 px en bas, 15 px à gauche. Plus large, elle emportait le
+début des rangées, qui réapparaissaient en petits tirets noirs le long du bord.
+C'est `border-width` qui agrandit le cadre et la partie marron, sans toucher à
+cette découpe.
 
 ## 🎬 Les boutons répondent
 

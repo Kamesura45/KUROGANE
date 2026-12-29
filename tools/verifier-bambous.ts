@@ -53,6 +53,7 @@ function verifier(titre: string, ok: boolean, detail = '') {
  * `BIOMES` — et rien ici n'aura bougé.
  */
 const bambous = BAMBOUS
+verifier('la bambouseraie reste complète hors de la course', bambous.kanji === '竹')
 
 const GRAINES = Array.from({ length: 24 }, (_, i) => 101 + i * 977)
 const BOX = new THREE.Box3()
